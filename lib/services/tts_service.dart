@@ -16,8 +16,8 @@ class TtsService {
   final FlutterTts _tts = FlutterTts();
   TtsPlaybackState _playbackState = TtsPlaybackState.stopped;
   double _speechRate = 0.5; // 0.0 to 1.0 (0.5 is 1.0x normal speed)
-  double _volume = 1.0;
-  double _pitch = 1.0;
+  final double _volume = 1.0;
+  final double _pitch = 1.0;
   String _currentLanguage = "en-US";
   VoidCallback? onStateChanged;
 
