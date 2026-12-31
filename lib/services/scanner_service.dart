@@ -68,7 +68,7 @@ class ScannerService {
       if (photo == null) return null;
 
       final bytes = await File(photo.path).readAsBytes();
-      return _createProcessedPage(bytes);
+      return await _createProcessedPage(bytes);
     } catch (e) {
       debugPrint("Camera capture error: $e");
       return null;
@@ -87,7 +87,7 @@ class ScannerService {
       if (image == null) return null;
 
       final bytes = await File(image.path).readAsBytes();
-      return _createProcessedPage(bytes);
+      return await _createProcessedPage(bytes);
     } catch (e) {
       debugPrint("Gallery pick error: $e");
       return null;

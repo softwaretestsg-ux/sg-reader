@@ -54,7 +54,6 @@ class _LiquidReaderViewState extends State<LiquidReaderView> {
       case LiquidTheme.night:
         return const Color(0xFF141414);
       case LiquidTheme.paper:
-      default:
         return const Color(0xFFFFFFFF);
     }
   }
@@ -66,7 +65,6 @@ class _LiquidReaderViewState extends State<LiquidReaderView> {
       case LiquidTheme.night:
         return const Color(0xFFE4E4E4);
       case LiquidTheme.paper:
-      default:
         return const Color(0xFF202020);
     }
   }
@@ -78,7 +76,6 @@ class _LiquidReaderViewState extends State<LiquidReaderView> {
       case LiquidTheme.night:
         return const Color(0xFF1E1E1E);
       case LiquidTheme.paper:
-      default:
         return const Color(0xFFF3F2F1);
     }
   }

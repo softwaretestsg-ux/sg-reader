@@ -49,7 +49,7 @@ class TableExtractorService {
 
     // 1. Run ML Kit Text Recognition (Latin + optional Devanagari parity with OcrService)
     final inputImage = InputImage.fromFilePath(imagePath);
-    RecognizedText? recognizedText;
+    RecognizedText recognizedText;
 
     final latinRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
     try {

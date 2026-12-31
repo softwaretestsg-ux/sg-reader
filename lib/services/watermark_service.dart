@@ -209,7 +209,7 @@ class WatermarkService {
     // Sample background paper color from the perimeter of the selection
     int bgR = 0, bgG = 0, bgB = 0, sampleCount = 0;
     void sample(int x, int y) {
-      if (x >= 0 && x < decoded!.width && y >= 0 && y < decoded.height) {
+      if (x >= 0 && x < decoded.width && y >= 0 && y < decoded.height) {
         final p = decoded.getPixel(x, y);
         bgR += p.r.toInt();
         bgG += p.g.toInt();
