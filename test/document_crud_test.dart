@@ -118,7 +118,8 @@ void main() {
 
       // Plain second PDF for merge test (landscape size to verify page sizing)
       final plain = PdfDocument();
-      plain.pageSettings.size = const Rect.fromLTWH(0, 0, 842, 595).size;
+      plain.pageSettings.size = PdfPageSize.a4;
+      plain.pageSettings.orientation = PdfPageOrientation.landscape;
       plain.pages.add().graphics.drawString(
             'Landscape Appendix',
             PdfStandardFont(PdfFontFamily.helvetica, 14),

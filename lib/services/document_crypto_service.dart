@@ -141,10 +141,16 @@ class DocumentCryptoService {
 
       for (int i = 0; i < srcDoc.pages.count; i++) {
         final srcPage = srcDoc.pages[i];
-        rebuiltDoc.pageSettings.size = srcPage.size;
-        final newPage = rebuiltDoc.pages.add();
+        final pageSize = srcPage.size;
+        final section = rebuiltDoc.sections!.add();
+        section.pageSettings.margins.all = 0;
+        section.pageSettings.size = pageSize;
+        section.pageSettings.orientation = pageSize.width > pageSize.height
+            ? PdfPageOrientation.landscape
+            : PdfPageOrientation.portrait;
+        final newPage = section.pages.add();
         final template = srcPage.createTemplate();
-        newPage.graphics.drawPdfTemplate(template, Offset.zero, srcPage.size);
+        newPage.graphics.drawPdfTemplate(template, Offset.zero, pageSize);
       }
 
       final rebuiltBytes = Uint8List.fromList(await rebuiltDoc.save());

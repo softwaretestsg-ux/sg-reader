@@ -104,9 +104,14 @@ class PdfPowerhouseService {
           for (int i = 0; i < srcDoc.pages.count; i++) {
             final srcPage = srcDoc.pages[i];
             final pageSize = srcPage.size;
+            final section = outputPdf.sections!.add();
+            section.pageSettings.margins.all = 0;
+            section.pageSettings.size = pageSize;
+            section.pageSettings.orientation = pageSize.width > pageSize.height
+                ? PdfPageOrientation.landscape
+                : PdfPageOrientation.portrait;
+            final newPage = section.pages.add();
             final template = srcPage.createTemplate();
-            outputPdf.pageSettings.size = pageSize;
-            final newPage = outputPdf.pages.add();
             newPage.graphics.drawPdfTemplate(template, Offset.zero, pageSize);
             totalPagesAdded++;
           }
@@ -169,9 +174,14 @@ class PdfPowerhouseService {
         if (pageIndex >= 0 && pageIndex < srcDoc.pages.count) {
           final srcPage = srcDoc.pages[pageIndex];
           final pageSize = srcPage.size;
+          final section = outputPdf.sections!.add();
+          section.pageSettings.margins.all = 0;
+          section.pageSettings.size = pageSize;
+          section.pageSettings.orientation = pageSize.width > pageSize.height
+              ? PdfPageOrientation.landscape
+              : PdfPageOrientation.portrait;
+          final newPage = section.pages.add();
           final template = srcPage.createTemplate();
-          outputPdf.pageSettings.size = pageSize;
-          final newPage = outputPdf.pages.add();
           newPage.graphics.drawPdfTemplate(template, Offset.zero, pageSize);
           extractedCount++;
         }
