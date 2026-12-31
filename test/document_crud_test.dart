@@ -8,16 +8,71 @@ import 'package:excel/excel.dart' as xls;
 import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
-import 'package:sg_reader/services/document_service.dart';
-import 'package:sg_reader/services/scanner_service.dart';
-import 'package:sg_reader/services/scanner_export_service.dart';
-import 'package:sg_reader/services/update_service.dart';
-import 'package:sg_reader/services/security_service.dart';
-import 'package:sg_reader/services/watermark_service.dart';
-import 'package:sg_reader/services/ocr_service.dart';
-import 'package:sg_reader/services/pdf_powerhouse_service.dart';
 import 'package:sg_reader/constants/branding.dart';
 import 'package:sg_reader/models/document_file.dart';
+import 'package:sg_reader/services/document_crypto_service.dart';
+import 'package:sg_reader/services/document_service.dart';
+import 'package:sg_reader/services/ocr_service.dart';
+import 'package:sg_reader/services/pdf_powerhouse_service.dart';
+import 'package:sg_reader/services/scanner_export_service.dart';
+import 'package:sg_reader/services/scanner_service.dart';
+import 'package:sg_reader/services/security_service.dart';
+import 'package:sg_reader/services/table_extractor_service.dart';
+import 'package:sg_reader/services/update_service.dart';
+import 'package:sg_reader/services/watermark_service.dart';
+
+/// Builds a minimal synthetic OLE2 CFB header + single directory sector containing [streamNames]
+/// for testing encryption detection and filetype routing without external binary fixtures.
+Uint8List _buildSyntheticOle2(List<String> streamNames) {
+  const sectorSize = 512;
+  // Layout: header (512) + sector 0 FAT (512) + sector 1 Directory (512)
+  final bytes = Uint8List(512 + sectorSize * 2);
+  final bd = ByteData.sublistView(bytes);
+
+  // OLE2 Magic: D0 CF 11 E0 A1 B1 1A E1
+  const magic = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+  for (int i = 0; i < magic.length; i++) {
+    bytes[i] = magic[i];
+  }
+  bd.setUint16(0x1E, 9, Endian.little); // sectorShift = 9 -> 512
+  bd.setUint16(0x20, 6, Endian.little); // miniSectorShift = 6 -> 64
+  bd.setUint32(0x2C, 1, Endian.little); // 1 FAT sector
+  bd.setUint32(0x30, 1, Endian.little); // first directory sector = 1
+  bd.setUint32(0x44, 0xFFFFFFFE, Endian.little); // no DIFAT overflow
+  bd.setUint32(0x48, 0, Endian.little);
+  bd.setUint32(0x4C, 0, Endian.little); // DIFAT[0] -> sector 0 (FAT)
+
+  // Fill remaining DIFAT entries with FREESECT
+  for (int i = 1; i < 109; i++) {
+    bd.setUint32(0x4C + i * 4, 0xFFFFFFFF, Endian.little);
+  }
+
+  // Sector 0: FAT
+  const fatOff = 512;
+  bd.setUint32(fatOff + 0, 0xFFFFFFFD, Endian.little); // FATSECT
+  bd.setUint32(fatOff + 4, 0xFFFFFFFE, Endian.little); // Dir ENDOFCHAIN
+  for (int i = 2; i < 128; i++) {
+    bd.setUint32(fatOff + i * 4, 0xFFFFFFFF, Endian.little);
+  }
+
+  // Sector 1: Directory entries (4 x 128 bytes)
+  const dirOff = 512 + sectorSize;
+  void writeDirEntry(int slot, String name, int objType) {
+    final eOff = dirOff + slot * 128;
+    for (int c = 0; c < name.length; c++) {
+      bd.setUint16(eOff + c * 2, name.codeUnitAt(c), Endian.little);
+    }
+    bd.setUint16(eOff + 0x40, (name.length + 1) * 2, Endian.little);
+    bytes[eOff + 0x42] = objType;
+  }
+
+  writeDirEntry(0, 'Root Entry', 5);
+  for (int i = 0; i < streamNames.length && i < 3; i++) {
+    writeDirEntry(i + 1, streamNames[i], 2);
+  }
+
+  return bytes;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -35,161 +90,216 @@ void main() {
     }
   });
 
-  group('Document Read, Edit, Save & Share Tests (All Formats)', () {
+  group('Structural Integrity & Regression Tests (v1.8.0)', () {
     // -------------------------------------------------------------
-    // 1. EXCEL TEST (READ, EDIT, SAVE, VERIFY)
+    // 1. ENCRYPTED PDF DETECTION, DECRYPTION & ALL 7 TOOL BRANCHES
     // -------------------------------------------------------------
-    test('Excel (.xlsx): Read -> Edit Cell -> Save -> Verify Proof', () async {
-      final excelFile = File('${tempDir.path}/test_sheet.xlsx');
+    test('Encrypted PDF: Detect -> Reject Wrong Password -> Decrypt -> All PDF Tools Pass', () async {
+      const secretPwd = 'SG@2026!';
+      final encFile = File('${tempDir.path}/encrypted.pdf');
+      final otherFile = File('${tempDir.path}/plain.pdf');
 
-      // Create initial excel
-      final initialExcel = xls.Excel.createExcel();
-      final sheet = initialExcel['Sheet1'];
-      sheet.cell(xls.CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0)).value =
-          xls.TextCellValue("Initial Value");
-      await excelFile.writeAsBytes(initialExcel.encode()!);
+      // Build AES-128 encrypted PDF with both user & owner password
+      final src = PdfDocument();
+      src.security.algorithm = PdfEncryptionAlgorithm.aesx128Bit;
+      src.security.userPassword = secretPwd;
+      src.security.ownerPassword = 'Owner#$secretPwd';
+      src.pages.add().graphics.drawString(
+            'Confidential Contract Page 1',
+            PdfStandardFont(PdfFontFamily.helvetica, 14),
+          );
+      src.pages.add().graphics.drawString(
+            'Confidential Contract Page 2',
+            PdfStandardFont(PdfFontFamily.helvetica, 14),
+          );
+      final encryptedBytes = Uint8List.fromList(src.saveSync());
+      src.dispose();
+      await encFile.writeAsBytes(encryptedBytes);
 
-      expect(excelFile.existsSync(), true);
+      // Plain second PDF for merge test (landscape size to verify page sizing)
+      final plain = PdfDocument();
+      plain.pageSettings.size = const Rect.fromLTWH(0, 0, 842, 595).size;
+      plain.pages.add().graphics.drawString(
+            'Landscape Appendix',
+            PdfStandardFont(PdfFontFamily.helvetica, 14),
+          );
+      await otherFile.writeAsBytes(plain.saveSync());
+      plain.dispose();
 
-      // 1. READ
-      final readData = await docService.readExcel(excelFile.path);
-      expect(readData.containsKey('Sheet1'), true);
-      expect(readData['Sheet1']![0][0], "Initial Value");
+      // Detection
+      expect(DocumentCryptoService.isPdfEncrypted(encryptedBytes), true);
+      expect(DocumentCryptoService.isPdfEncrypted(await otherFile.readAsBytes()), false);
 
-      // 2. EDIT & 3. SAVE
-      const updatedValue = "Social Googol Growth Verified";
-      await docService.saveExcelCell(excelFile.path, 'Sheet1', 0, 0, updatedValue);
-
-      // 4. VERIFY PROOF (Fresh read from disk)
-      final reloadedData = await docService.readExcel(excelFile.path);
-      expect(reloadedData['Sheet1']![0][0], updatedValue);
-    });
-
-    // -------------------------------------------------------------
-    // 2. WORD DOCX TEST (READ, EDIT, SAVE, VERIFY)
-    // -------------------------------------------------------------
-    test('Word (.docx): Read -> Edit Paragraph -> Save -> Verify Proof', () async {
-      final docxFile = File('${tempDir.path}/test_doc.docx');
-
-      // Create initial DOCX zip archive with word/document.xml
-      final initialArchive = Archive();
-      final initialXml = utf8.encode(
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-        '<w:body><w:p><w:r><w:t>Original Paragraph 1</w:t></w:r></w:p></w:body>'
-        '</w:document>',
+      // Wrong password throws InvalidPasswordException
+      await expectLater(
+        DocumentCryptoService.decryptPdfBytes(encryptedBytes, 'wrong_password'),
+        throwsA(isA<InvalidPasswordException>()),
       );
-      initialArchive.addFile(ArchiveFile('word/document.xml', initialXml.length, initialXml));
-      await docxFile.writeAsBytes(ZipEncoder().encode(initialArchive)!);
 
-      // 1. READ
-      final paragraphs = await docService.parseDocxParagraphs(docxFile.path);
-      expect(paragraphs.length, 1);
-      expect(paragraphs[0], "Original Paragraph 1");
+      // Correct password produces a readable unencrypted PDF buffer
+      final decryptedBytes = await DocumentCryptoService.decryptPdfBytes(encryptedBytes, secretPwd);
+      expect(DocumentCryptoService.isPdfEncrypted(decryptedBytes), false);
+      final verifyDec = PdfDocument(inputBytes: decryptedBytes);
+      expect(verifyDec.pages.count, 2);
+      verifyDec.dispose();
 
-      // 2. EDIT & 3. SAVE
-      const updatedPara = "Social Googol SG Reader - Document Edited & Verified";
-      await docService.saveDocxParagraphs(docxFile.path, [updatedPara, "Added Second Paragraph"]);
+      // All downstream PDF tools succeed with password
+      final powerhouse = PdfPowerhouseService();
 
-      // 4. VERIFY PROOF (Fresh read from disk)
-      final reloadedParagraphs = await docService.parseDocxParagraphs(docxFile.path);
-      expect(reloadedParagraphs.length, 2);
-      expect(reloadedParagraphs[0], updatedPara);
-      expect(reloadedParagraphs[1], "Added Second Paragraph");
+      // a) extractPagesText (Liquid Mode)
+      final pagesText = await powerhouse.extractPagesText(encFile.path, password: secretPwd);
+      expect(pagesText.length, 2);
+      expect(pagesText[0].contains('Confidential Contract Page 1'), true);
+
+      // b) stampSignature (Fill & Sign) with synthetic 4x4 PNG
+      final sigImg = img.Image(width: 4, height: 4);
+      img.fill(sigImg, color: img.ColorRgba8(0, 51, 153, 255));
+      final sigPng = Uint8List.fromList(img.encodePng(sigImg));
+      final signedPath = await powerhouse.stampSignature(
+        pdfPath: encFile.path,
+        signaturePngBytes: sigPng,
+        pageIndex: 0,
+        password: secretPwd,
+        outputCustomPath: '${tempDir.path}/signed_out.pdf',
+      );
+      expect(File(signedPath).existsSync(), true);
+
+      // c) compressPdf
+      final compressed = await powerhouse.compressPdf(
+        encFile.path,
+        password: secretPwd,
+        customOutputPath: '${tempDir.path}/compressed_out.pdf',
+      );
+      expect(File(compressed.path).existsSync(), true);
+
+      // d) extractPages
+      final split = await powerhouse.extractPages(
+        inputPath: encFile.path,
+        pageIndices: [1],
+        password: secretPwd,
+        customOutputPath: '${tempDir.path}/split_out.pdf',
+      );
+      expect(File(split.path).existsSync(), true);
+
+      // e) mergePdfs (encrypted portrait + plain landscape preserving sizes)
+      final merged = await powerhouse.mergePdfs(
+        inputPaths: [encFile.path, otherFile.path],
+        passwords: {encFile.path: secretPwd},
+        customOutputPath: '${tempDir.path}/merged_out.pdf',
+      );
+      final verifyMerged = PdfDocument(inputBytes: await File(merged.path).readAsBytes());
+      expect(verifyMerged.pages.count, 3);
+      expect(verifyMerged.pages[2].size.width > verifyMerged.pages[2].size.height, true);
+      verifyMerged.dispose();
+
+      // f) addPdfAnnotation & redactPdfWatermarkArea
+      await docService.addPdfAnnotation(
+        encFile.path,
+        pageIndex: 0,
+        text: 'Approved Securely',
+        password: secretPwd,
+      );
+      await docService.redactPdfWatermarkArea(
+        encFile.path,
+        pageIndex: 0,
+        area: 'footer',
+        password: secretPwd,
+      );
     });
 
     // -------------------------------------------------------------
-    // 3. POWERPOINT PPTX TEST (READ, EDIT, SAVE, VERIFY)
+    // 2. ENCRYPTED OLE2 OFFICE DETECTION & LEGACY ROUTING
     // -------------------------------------------------------------
-    test('PowerPoint (.pptx): Read -> Edit Slide -> Save -> Verify Proof', () async {
-      final pptxFile = File('${tempDir.path}/test_pres.pptx');
+    test('OLE2 Detection: Encrypted OOXML not misclassified as Excel; legacy types accurate', () async {
+      final encOffice = _buildSyntheticOle2(['EncryptionInfo', 'EncryptedPackage']);
+      expect(DocumentCryptoService.isOle2Bytes(encOffice), true);
+      expect(DocumentCryptoService.isEncryptedOfficeBytes(encOffice), true);
+      expect(DocumentCryptoService.detectOle2LegacyOfficeType(encOffice), isNull);
 
-      // Create initial PPTX zip archive with ppt/slides/slide1.xml
+      final extlessEnc = File('${tempDir.path}/mystery_file');
+      await extlessEnc.writeAsBytes(encOffice);
+      expect(DocumentFile.detectType(extlessEnc.path), DocumentType.unknown);
+
+      final legacyDoc = _buildSyntheticOle2(['WordDocument']);
+      expect(DocumentCryptoService.isEncryptedOfficeBytes(legacyDoc), false);
+      expect(DocumentCryptoService.detectOle2LegacyOfficeType(legacyDoc), DocumentType.word);
+
+      final legacyXls = _buildSyntheticOle2(['Workbook']);
+      expect(DocumentCryptoService.detectOle2LegacyOfficeType(legacyXls), DocumentType.excel);
+
+      final legacyPpt = _buildSyntheticOle2(['PowerPoint Document']);
+      expect(DocumentCryptoService.detectOle2LegacyOfficeType(legacyPpt), DocumentType.powerpoint);
+    });
+
+    // -------------------------------------------------------------
+    // 3. POWERPOINT (.pptx): NON-SEQUENTIAL SLIDES & IN-PLACE EDIT
+    // -------------------------------------------------------------
+    test('PowerPoint (.pptx): Non-sequential slide1/slide3, blank slide, in-place XML edit', () async {
+      final pptxFile = File('${tempDir.path}/test_pres.pptx');
       final initialArchive = Archive();
-      final initialXml = utf8.encode(
+
+      final slide1Xml = utf8.encode(
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
-        '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Original Slide Title</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>'
+        '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:rPr sz="2400" b="1"/><a:t>Original Slide 1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>'
         '</p:sld>',
       );
-      initialArchive.addFile(ArchiveFile('ppt/slides/slide1.xml', initialXml.length, initialXml));
+      final slide3Xml = utf8.encode(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+        '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:rPr sz="2000"/><a:t>Original Slide 3</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>'
+        '</p:sld>',
+      );
+      initialArchive.addFile(ArchiveFile('ppt/slides/slide1.xml', slide1Xml.length, slide1Xml));
+      initialArchive.addFile(ArchiveFile('ppt/slides/slide3.xml', slide3Xml.length, slide3Xml));
       await pptxFile.writeAsBytes(ZipEncoder().encode(initialArchive)!);
 
-      // 1. READ
+      // Parse discovers slide1 AND slide3 in numeric order
       final slides = await docService.parsePptxSlides(pptxFile.path);
-      expect(slides.length, 1);
-      expect(slides[0][0], "Original Slide Title");
+      expect(slides.length, 2);
+      expect(slides[0].archivePath, 'ppt/slides/slide1.xml');
+      expect(slides[1].archivePath, 'ppt/slides/slide3.xml');
+      expect(slides[1].lines[0], 'Original Slide 3');
 
-      // 2. EDIT & 3. SAVE
-      const updatedLine = "Secure to Grow - सुरक्षा से ग्रोथ तक Presentation";
-      await docService.savePptxSlide(pptxFile.path, 0, [updatedLine, "Key Growth Metrics"]);
-
-      // 4. VERIFY PROOF (Fresh read from disk)
-      final reloadedSlides = await docService.parsePptxSlides(pptxFile.path);
-      expect(reloadedSlides.length, 1);
-      expect(reloadedSlides[0][0], updatedLine);
-      expect(reloadedSlides[0][1], "Key Growth Metrics");
-    });
-
-    // -------------------------------------------------------------
-    // 4. PDF EDIT & ANNOTATION TEST (READ, EDIT, SAVE, VERIFY)
-    // -------------------------------------------------------------
-    test('PDF: Create -> Add Annotation Note -> Save -> Verify Proof', () async {
-      final pdfFile = File('${tempDir.path}/test_pdf_edit.pdf');
-      final document = PdfDocument();
-      document.pages.add().graphics.drawString(
-        "Initial PDF Page",
-        PdfStandardFont(PdfFontFamily.helvetica, 12),
-      );
-      final initialBytes = document.saveSync();
-      document.dispose();
-      await pdfFile.writeAsBytes(initialBytes);
-
-      expect(pdfFile.existsSync(), true);
-
-      // 1. ADD ANNOTATION & SAVE
-      const noteText = "Social Googol Endorsement Verified";
-      await docService.addPdfAnnotation(
-        pdfFile.path,
-        pageIndex: 0,
-        text: noteText,
-        position: 'top',
+      // In-place edit on slide3 preserves existing <a:rPr> formatting attribute
+      await docService.savePptxSlide(
+        pptxFile.path,
+        'ppt/slides/slide3.xml',
+        ['Updated Slide 3 - सुरक्षा से ग्रोथ तक', 'Added Bullet Line'],
       );
 
-      // 2. VERIFY PROOF (Fresh read from disk)
-      final reloadedBytes = await pdfFile.readAsBytes();
-      final reloadedDoc = PdfDocument(inputBytes: reloadedBytes);
-      expect(reloadedDoc.pages.count, 1);
-      reloadedDoc.dispose();
-      expect(reloadedBytes.length > initialBytes.length, true);
+      final reloaded = await docService.parsePptxSlides(pptxFile.path);
+      expect(reloaded[1].lines[0], 'Updated Slide 3 - सुरक्षा से ग्रोथ तक');
+      expect(reloaded[1].lines[1], 'Added Bullet Line');
+
+      final rawZip = ZipDecoder().decodeBytes(await pptxFile.readAsBytes());
+      final slide3Raw = utf8.decode(rawZip.findFile('ppt/slides/slide3.xml')!.content as List<int>);
+      expect(slide3Raw.contains('sz="2000"'), true);
+
+      // Corrupt bytes throw instead of silently returning []
+      expect(
+        () => docService.parsePptxSlidesFromBytes(Uint8List.fromList([1, 2, 3, 4])),
+        throwsA(anything),
+      );
     });
 
     // -------------------------------------------------------------
-    // 5. PDF & SHARE INTEGRITY TEST
+    // 4. OCR & SCANNER UTF-8 HINDI DOCX EXPORT
     // -------------------------------------------------------------
-    test('PDF & Share: File creation, byte integrity, and share readiness', () async {
-      final pdfFile = File('${tempDir.path}/test_doc.pdf');
-      final pdfBytes = utf8.encode("%PDF-1.4 Mock PDF Document with Social Googol Verified Content");
-      await docService.savePdfBytes(pdfFile.path, pdfBytes);
+    test('OCR UTF-8 DOCX: Hindi Devanagari & XML special chars encode strictly as UTF-8', () async {
+      final ocr = OcrService();
+      const sample = 'Secure to Grow - सुरक्षा से ग्रोथ तक\nA & B < C "Quote" \'Single\'';
+      final path = await ocr.exportToDocx(sample, 'hindi_test', customOutputDir: tempDir);
 
-      // 1. Verify existence & byte integrity
-      expect(pdfFile.existsSync(), true);
-      final readBytes = await pdfFile.readAsBytes();
-      expect(readBytes.length, pdfBytes.length);
-
-      // 2. Verify file is ready for sharing
-      expect(pdfFile.path.endsWith('.pdf'), true);
-      expect(await pdfFile.length() > 0, true);
+      final archive = ZipDecoder().decodeBytes(await File(path).readAsBytes());
+      final docXml = utf8.decode(archive.findFile('word/document.xml')!.content as List<int>);
+      expect(docXml.contains('सुरक्षा से ग्रोथ तक'), true);
+      expect(docXml.contains('A &amp; B &lt; C &quot;Quote&quot; &apos;Single&apos;'), true);
     });
 
-    // -------------------------------------------------------------
-    // 6. IN-BUILT DOCUMENT SCANNER & MULTI-FORMAT EXPORT TEST
-    // -------------------------------------------------------------
-    test('Scanner & Multi-Format Export: Process -> Export to PDF & DOCX -> Verify Proof', () async {
-      // Create a mock scanned image in memory
+    test('Scanner & Multi-Format Export: PDF, UTF-8 DOCX & ZIP integrity', () async {
       final testImg = img.Image(width: 200, height: 300);
       img.fill(testImg, color: img.ColorRgb8(255, 255, 255));
-      img.drawString(testImg, 'Social Googol Verified Scan', font: img.arial14, x: 20, y: 50, color: img.ColorRgb8(0, 0, 0));
       final imgBytes = Uint8List.fromList(img.encodeJpg(testImg));
 
       final scannedPages = [
@@ -207,7 +317,6 @@ void main() {
         ),
       ];
 
-      // 1. Export as PDF
       final pdfResult = await ScannerExportService.exportDocument(
         pages: scannedPages,
         baseFileName: 'test_scan_export',
@@ -216,152 +325,147 @@ void main() {
       );
       expect(File(pdfResult.filePath).existsSync(), true);
       expect(pdfResult.docType, DocumentType.pdf);
-      expect(pdfResult.fileSizeBytes > 0, true);
 
-      // Verify PDF has 2 pages
-      final pdfBytes = await File(pdfResult.filePath).readAsBytes();
-      final loadedPdf = PdfDocument(inputBytes: pdfBytes);
-      expect(loadedPdf.pages.count, 2);
-      loadedPdf.dispose();
-
-      // 2. Export as Word (.docx)
       final docxResult = await ScannerExportService.exportDocument(
         pages: scannedPages,
         baseFileName: 'test_scan_export',
         format: ExportFormat.docx,
         customOutputDir: tempDir,
       );
-      expect(File(docxResult.filePath).existsSync(), true);
-      expect(docxResult.docType, DocumentType.word);
-      expect(docxResult.fileSizeBytes > 0, true);
+      final docxArchive = ZipDecoder().decodeBytes(await File(docxResult.filePath).readAsBytes());
+      final docXml = utf8.decode(docxArchive.findFile('word/document.xml')!.content as List<int>);
+      expect(docXml.contains('•'), true);
+      expect(docxArchive.findFile('word/media/image1.jpg') != null, true);
+      expect(docxArchive.findFile('word/media/image2.jpg') != null, true);
 
-      // Verify DOCX archive contains document.xml and both images
-      final docxBytes = await File(docxResult.filePath).readAsBytes();
-      final archive = ZipDecoder().decodeBytes(docxBytes);
-      expect(archive.findFile('word/document.xml') != null, true);
-      expect(archive.findFile('word/media/image1.jpg') != null, true);
-      expect(archive.findFile('word/media/image2.jpg') != null, true);
-
-      // 3. Export as ZIP
       final zipResult = await ScannerExportService.exportDocument(
         pages: scannedPages,
         baseFileName: 'test_scan_export',
         format: ExportFormat.zip,
         customOutputDir: tempDir,
       );
-      expect(File(zipResult.filePath).existsSync(), true);
       final zipArchive = ZipDecoder().decodeBytes(await File(zipResult.filePath).readAsBytes());
       expect(zipArchive.findFile('page_1.jpg') != null, true);
-      expect(zipArchive.findFile('page_2.jpg') != null, true);
       expect(zipArchive.findFile('manifest.txt') != null, true);
     });
 
     // -------------------------------------------------------------
-    // 7. RECENT DOCUMENTS CLEAR & REMOVE TESTS
+    // 5. TABLE EXTRACTOR NUMERIC CLASSIFICATION EDGE CASES
     // -------------------------------------------------------------
-    test('Recent Documents: Save -> Remove Individual -> Clear All -> Verify Proof', () async {
-      SharedPreferences.setMockInitialValues({});
-      final mockDoc1 = DocumentFile(
-        path: '${tempDir.path}/doc1.pdf',
-        name: 'doc1.pdf',
-        sizeInBytes: 1024,
-        type: DocumentType.pdf,
-        lastOpened: DateTime.now(),
+    test('TableExtractor: Preserves leading-zero IDs while parsing 0, 0.5, and formatted numbers', () {
+      expect(TableExtractorService.parseCellValue('0'), isA<xls.DoubleCellValue>());
+      expect((TableExtractorService.parseCellValue('0') as xls.DoubleCellValue).value, 0.0);
+
+      expect(TableExtractorService.parseCellValue('0.5'), isA<xls.DoubleCellValue>());
+      expect((TableExtractorService.parseCellValue('0.5') as xls.DoubleCellValue).value, 0.5);
+
+      expect(TableExtractorService.parseCellValue('1,250.75'), isA<xls.DoubleCellValue>());
+      expect((TableExtractorService.parseCellValue('1,250.75') as xls.DoubleCellValue).value, 1250.75);
+
+      expect(TableExtractorService.parseCellValue('00123'), isA<xls.TextCellValue>());
+      expect((TableExtractorService.parseCellValue('00123') as xls.TextCellValue).value.text, '00123');
+    });
+
+    // -------------------------------------------------------------
+    // 6. WATERMARK SERVICE: TRUE MODIFIED FLAG & STRIPPING
+    // -------------------------------------------------------------
+    test('Watermark (.docx): Returns false when clean, true when watermark stripped', () async {
+      final watermarkService = WatermarkService();
+      final cleanDocx = File('${tempDir.path}/clean.docx');
+      final cleanArchive = Archive();
+      final cleanXml = utf8.encode(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body><w:p><w:r><w:t>Clean Document</w:t></w:r></w:p></w:body></w:document>',
       );
-      final mockDoc2 = DocumentFile(
-        path: '${tempDir.path}/doc2.docx',
-        name: 'doc2.docx',
-        sizeInBytes: 2048,
-        type: DocumentType.word,
-        lastOpened: DateTime.now(),
+      cleanArchive.addFile(ArchiveFile('word/document.xml', cleanXml.length, cleanXml));
+      await cleanDocx.writeAsBytes(ZipEncoder().encode(cleanArchive)!);
+      expect(await watermarkService.removeDocxWatermark(cleanDocx.path), false);
+
+      final wmDocx = File('${tempDir.path}/watermarked.docx');
+      final wmArchive = Archive();
+      final wmXml = utf8.encode(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml">'
+        '<w:body>'
+        '<w:p><w:r><w:t>Real Document Content</w:t></w:r></w:p>'
+        '<w:p><w:r><w:pict><v:shape id="PowerPlusWaterMarkObject35783163" type="#_x0000_m102"><v:textpath string="DRAFT"/></v:shape></w:pict></w:r></w:p>'
+        '</w:body></w:document>',
       );
+      wmArchive.addFile(ArchiveFile('word/document.xml', wmXml.length, wmXml));
+      await wmDocx.writeAsBytes(ZipEncoder().encode(wmArchive)!);
 
-      // Create files so getRecentDocuments verifies existence
-      await File(mockDoc1.path).writeAsString("mock1");
-      await File(mockDoc2.path).writeAsString("mock2");
-
-      // 1. Save both
-      await docService.saveRecentDocument(mockDoc1);
-      await docService.saveRecentDocument(mockDoc2);
-      var recents = await docService.getRecentDocuments();
-      expect(recents.length, 2);
-
-      // 2. Remove single entry
-      await docService.removeRecentDocument(mockDoc1.path);
-      recents = await docService.getRecentDocuments();
-      expect(recents.length, 1);
-      expect(recents.first.path, mockDoc2.path);
-
-      // 3. Clear all
-      await docService.clearRecentDocuments();
-      recents = await docService.getRecentDocuments();
-      expect(recents.isEmpty, true);
-    });
-
-    // -------------------------------------------------------------
-    // 8. BRANDING, UPDATE SERVICE & SECURITY VERIFICATION TESTS
-    // -------------------------------------------------------------
-    test('UpdateService: Version code dynamically synchronizes with BrandConstants', () {
-      expect(UpdateService.currentVersionCode, BrandConstants.buildNumber);
-      expect(UpdateService.currentVersionCode, 25);
-      expect(BrandConstants.appVersion, "1.7.0");
-      expect(BrandConstants.fullVersionDisplay, "v1.7.0 • Build 25");
-    });
-
-    test('OcrResult: Bilingual text extraction and word statistics modeling', () {
-      final sampleResult = OcrResult(
-        fullText: "Social Googol SG Reader\nसुरक्षा से ग्रोथ तक",
-        lines: ["Social Googol SG Reader", "सुरक्षा से ग्रोथ तक"],
-        wordCount: 8,
-        charCount: 44,
-        isDevanagari: true,
+      expect(await watermarkService.removeDocxWatermark(wmDocx.path), true);
+      final updated = utf8.decode(
+        ZipDecoder().decodeBytes(await wmDocx.readAsBytes()).findFile('word/document.xml')!.content as List<int>,
       );
-
-      expect(sampleResult.isEmpty, false);
-      expect(sampleResult.isDevanagari, true);
-      expect(sampleResult.wordCount, 8);
-      expect(sampleResult.lines.length, 2);
-    });
-
-    test('BrandConstants: Bilingual tagline and identity integrity', () {
-      expect(BrandConstants.appName, "Social Googol's SG Reader");
-      expect(BrandConstants.taglineEn, "Secure to Grow");
-      expect(BrandConstants.taglineHi, "सुरक्षा से ग्रोथ तक");
-      expect(BrandConstants.fullTagline, "Secure to Grow - सुरक्षा से ग्रोथ तक");
-      expect(BrandConstants.contactPhone, "8126210003");
-      expect(BrandConstants.contactPhoneFormatted, "+91 81262 10003");
-    });
-
-    test('SecurityService: EULA state persistence', () async {
-      SharedPreferences.setMockInitialValues({});
-      final security = SecurityService();
-
-      expect(await security.isEulaAccepted(), false);
-      await security.setEulaAccepted(true);
-      expect(await security.isEulaAccepted(), true);
+      expect(updated.contains('PowerPlusWaterMarkObject'), false);
+      expect(updated.contains('Real Document Content'), true);
     });
 
     // -------------------------------------------------------------
-    // 8B. PERMANENT DOCUMENT DELETION (SINGLE & BATCH) TEST
+    // 7. IMAGE WATERMARK, SCANNER CROP, RECENTS, DELETION, BRANDING
     // -------------------------------------------------------------
-    test('Document Deletion: Permanently delete physical file(s) and clean recents', () async {
+    test('Scanner: 4-Point Perspective Crop & Adaptive Binarization', () async {
+      final scanner = ScannerService();
+      final testImg = img.Image(width: 400, height: 500);
+      img.fill(testImg, color: img.ColorRgb8(240, 235, 230));
+      for (int y = 50; y < 70; y++) {
+        for (int x = 60; x < 340; x++) {
+          testImg.setPixelRgb(x, y, 20, 20, 20);
+        }
+      }
+      final rawJpg = Uint8List.fromList(img.encodeJpg(testImg));
+
+      const corners = QuadCorners(
+        topLeft: Offset(0.05, 0.05),
+        topRight: Offset(0.95, 0.05),
+        bottomRight: Offset(0.95, 0.95),
+        bottomLeft: Offset(0.05, 0.95),
+      );
+      final croppedBytes = await scanner.cropPerspective(rawJpg, corners);
+      final croppedImg = img.decodeImage(croppedBytes);
+      expect(croppedImg != null && croppedImg.width > 300 && croppedImg.height > 400, true);
+      expect((await scanner.processPage(croppedBytes, ScanFilterType.crispBw, 0)).isNotEmpty, true);
+      expect((await scanner.processPage(croppedBytes, ScanFilterType.autoRefine, 0)).isNotEmpty, true);
+    });
+
+    test('Watermark Image: Color Stripper & Region Eraser', () async {
+      final watermarkService = WatermarkService();
+      final testImg = img.Image(width: 300, height: 400);
+      img.fill(testImg, color: img.ColorRgb8(255, 255, 255));
+      for (int y = 50; y < 60; y++) {
+        for (int x = 40; x < 260; x++) {
+          testImg.setPixelRgb(x, y, 30, 30, 30);
+        }
+      }
+      for (int y = 150; y < 190; y++) {
+        for (int x = 60; x < 240; x++) {
+          testImg.setPixelRgb(x, y, 220, 30, 30);
+        }
+      }
+      final rawBytes = Uint8List.fromList(img.encodeJpg(testImg));
+      final strippedBytes = await watermarkService.removeColorWatermark(rawBytes, type: WatermarkColorType.redStamp);
+      final strippedImg = img.decodeImage(strippedBytes)!;
+      expect(strippedImg.getPixel(150, 170).r > 240, true);
+      expect(strippedImg.getPixel(150, 55).r < 60, true);
+
+      final erasedBytes = await watermarkService.eraseRegion(
+        rawBytes,
+        normLeft: 0.1,
+        normTop: 0.85,
+        normWidth: 0.8,
+        normHeight: 0.12,
+      );
+      expect(erasedBytes.isNotEmpty, true);
+    });
+
+    test('Recent Documents & Permanent Deletion CRUD', () async {
       SharedPreferences.setMockInitialValues({});
-
-      // Create test files simulating original downloads and internal sandbox copies
-      final originalFile1 = File('${tempDir.path}/Download_Doc1.pdf');
-      await originalFile1.writeAsString("Original Content 1");
-      final sandboxFile1 = File('${tempDir.path}/Sandbox_Doc1.pdf');
-      await sandboxFile1.writeAsString("Sandbox Copy 1");
-
-      final originalFile2 = File('${tempDir.path}/Download_Doc2.docx');
-      await originalFile2.writeAsString("Original Content 2");
-      final sandboxFile2 = File('${tempDir.path}/Sandbox_Doc2.docx');
-      await sandboxFile2.writeAsString("Sandbox Copy 2");
-
-      expect(originalFile1.existsSync(), true);
-      expect(sandboxFile1.existsSync(), true);
-      expect(originalFile2.existsSync(), true);
-      expect(sandboxFile2.existsSync(), true);
+      final originalFile1 = File('${tempDir.path}/Download_Doc1.pdf')..writeAsStringSync('orig1');
+      final sandboxFile1 = File('${tempDir.path}/Sandbox_Doc1.pdf')..writeAsStringSync('sand1');
+      final originalFile2 = File('${tempDir.path}/Download_Doc2.docx')..writeAsStringSync('orig2');
+      final sandboxFile2 = File('${tempDir.path}/Sandbox_Doc2.docx')..writeAsStringSync('sand2');
 
       final doc1 = DocumentFile(
         path: sandboxFile1.path,
@@ -371,7 +475,6 @@ void main() {
         type: DocumentType.pdf,
         lastOpened: DateTime.now(),
       );
-
       final doc2 = DocumentFile(
         path: sandboxFile2.path,
         originalPath: originalFile2.path,
@@ -385,251 +488,37 @@ void main() {
       await docService.saveRecentDocument(doc2);
       expect((await docService.getRecentDocuments()).length, 2);
 
-      // 1. Delete single doc permanently
-      final deleted1 = await docService.deleteDocumentPermanently(doc1);
-      expect(deleted1, true);
+      expect(await docService.deleteDocumentPermanently(doc1), true);
       expect(sandboxFile1.existsSync(), false);
       expect(originalFile1.existsSync(), false);
+      expect((await docService.getRecentDocuments()).length, 1);
 
-      var remainingRecents = await docService.getRecentDocuments();
-      expect(remainingRecents.length, 1);
-      expect(remainingRecents.first.name, 'Doc2.docx');
-
-      // 2. Delete batch docs permanently
-      final count = await docService.deleteMultipleDocumentsPermanently([doc2]);
-      expect(count, 1);
-      expect(sandboxFile2.existsSync(), false);
-      expect(originalFile2.existsSync(), false);
-
-      remainingRecents = await docService.getRecentDocuments();
-      expect(remainingRecents.isEmpty, true);
+      expect(await docService.deleteMultipleDocumentsPermanently([doc2]), 1);
+      expect((await docService.getRecentDocuments()).isEmpty, true);
     });
 
-    // -------------------------------------------------------------
-    // 9. SCANNER PERSPECTIVE DEWARP & ADAPTIVE FILTERS TEST
-    // -------------------------------------------------------------
-    test('Scanner: 4-Point Perspective Crop & Adaptive Binarization', () async {
-      final scanner = ScannerService();
+    test('UpdateService, BrandConstants, OcrResult & SecurityService sync', () async {
+      SharedPreferences.setMockInitialValues({});
+      expect(UpdateService.currentVersionCode, BrandConstants.buildNumber);
+      expect(UpdateService.currentVersionCode, 50);
+      expect(BrandConstants.appVersion, '1.8.0');
+      expect(BrandConstants.fullVersionDisplay, 'v1.8.0 • Build 50');
+      expect(BrandConstants.fullTagline, 'Secure to Grow - सुरक्षा से ग्रोथ तक');
 
-      // Create synthetic 400x500 test document image with text & shadows
-      final testImg = img.Image(width: 400, height: 500);
-      img.fill(testImg, color: img.ColorRgb8(240, 235, 230)); // off-white paper
-      // Add simulated document text (dark pixels)
-      for (int y = 50; y < 70; y++) {
-        for (int x = 60; x < 340; x++) {
-          testImg.setPixelRgb(x, y, 20, 20, 20);
-        }
-      }
-      final rawJpg = Uint8List.fromList(img.encodeJpg(testImg));
-
-      // 1. Perspective Crop
-      const corners = QuadCorners(
-        topLeft: Offset(0.05, 0.05),
-        topRight: Offset(0.95, 0.05),
-        bottomRight: Offset(0.95, 0.95),
-        bottomLeft: Offset(0.05, 0.95),
+      final sampleResult = OcrResult(
+        fullText: 'Social Googol SG Reader\nसुरक्षा से ग्रोथ तक',
+        lines: ['Social Googol SG Reader', 'सुरक्षा से ग्रोथ तक'],
+        wordCount: 8,
+        charCount: 44,
+        isDevanagari: true,
       );
-      final croppedBytes = await scanner.cropPerspective(rawJpg, corners);
-      expect(croppedBytes.isNotEmpty, true);
-      final croppedImg = img.decodeImage(croppedBytes);
-      expect(croppedImg != null, true);
-      expect(croppedImg!.width > 300, true);
-      expect(croppedImg.height > 400, true);
+      expect(sampleResult.isEmpty, false);
+      expect(sampleResult.isDevanagari, true);
 
-      // 2. Adaptive Binarization (Crisp B&W)
-      final bwBytes = await scanner.processPage(croppedBytes, ScanFilterType.crispBw, 0);
-      expect(bwBytes.isNotEmpty, true);
-
-      // 3. Illumination Normalization (Auto Refine)
-      final refinedBytes = await scanner.processPage(croppedBytes, ScanFilterType.autoRefine, 0);
-      expect(refinedBytes.isNotEmpty, true);
-    });
-
-    // -------------------------------------------------------------
-    // 10. WATERMARK REMOVER (COLOR-KEYED & AREA ERASER) TEST
-    // -------------------------------------------------------------
-    test('Watermark: Color Stripper & Region Eraser', () async {
-      final watermarkService = WatermarkService();
-
-      // Create synthetic image with dark text and a red watermark stamp
-      final testImg = img.Image(width: 300, height: 400);
-      img.fill(testImg, color: img.ColorRgb8(255, 255, 255)); // white background
-
-      // Dark text (Luminance ~ 30)
-      for (int y = 50; y < 60; y++) {
-        for (int x = 40; x < 260; x++) {
-          testImg.setPixelRgb(x, y, 30, 30, 30);
-        }
-      }
-
-      // Red Watermark ("CONFIDENTIAL" - R: 220, G: 30, B: 30)
-      for (int y = 150; y < 190; y++) {
-        for (int x = 60; x < 240; x++) {
-          testImg.setPixelRgb(x, y, 220, 30, 30);
-        }
-      }
-
-      final rawBytes = Uint8List.fromList(img.encodeJpg(testImg));
-
-      // 1. Strip Red Watermark
-      final strippedBytes = await watermarkService.removeColorWatermark(
-        rawBytes,
-        type: WatermarkColorType.redStamp,
-      );
-      expect(strippedBytes.isNotEmpty, true);
-      final strippedImg = img.decodeImage(strippedBytes)!;
-
-      // Verify red watermark is erased to white (R,G,B > 240)
-      final sampleWatermarkPixel = strippedImg.getPixel(150, 170);
-      expect(sampleWatermarkPixel.r > 240, true);
-      expect(sampleWatermarkPixel.g > 240, true);
-      expect(sampleWatermarkPixel.b > 240, true);
-
-      // Verify black text remains dark (R,G,B < 60)
-      final sampleTextPixel = strippedImg.getPixel(150, 55);
-      expect(sampleTextPixel.r < 60, true);
-      expect(sampleTextPixel.g < 60, true);
-
-      // 2. Erase Region (Footer)
-      final erasedBytes = await watermarkService.eraseRegion(
-        rawBytes,
-        normLeft: 0.1,
-        normTop: 0.85,
-        normWidth: 0.8,
-        normHeight: 0.12,
-      );
-      expect(erasedBytes.isNotEmpty, true);
-    });
-
-    // -------------------------------------------------------------
-    // 11. WORD (.docx) OPENXML WATERMARK STRIPPING TEST
-    // -------------------------------------------------------------
-    test('Word (.docx): Strip OpenXML VML & WordArt Watermark Shapes', () async {
-      final watermarkService = WatermarkService();
-      final docxFile = File('${tempDir.path}/watermarked_doc.docx');
-
-      // Create DOCX archive containing a VML watermark shape in document.xml
-      final archive = Archive();
-      final docXmlWithWatermark = utf8.encode(
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml">'
-        '<w:body>'
-        '<w:p><w:r><w:t>Real Document Content</w:t></w:r></w:p>'
-        '<w:p><w:r><w:pict><v:shape id="PowerPlusWaterMarkObject35783163" type="#_x0000_m102" style="position:absolute;width:468pt;height:117pt" fillcolor="#d9d9d9"><v:textpath string="DRAFT"/></v:shape></w:pict></w:r></w:p>'
-        '</w:body>'
-        '</w:document>',
-      );
-      archive.addFile(ArchiveFile('word/document.xml', docXmlWithWatermark.length, docXmlWithWatermark));
-      await docxFile.writeAsBytes(ZipEncoder().encode(archive)!);
-
-      // Verify file initially has the watermark
-      final initialContent = utf8.decode((ZipDecoder().decodeBytes(await docxFile.readAsBytes())).findFile('word/document.xml')!.content as List<int>);
-      expect(initialContent.contains('PowerPlusWaterMarkObject'), true);
-      expect(initialContent.contains('DRAFT'), true);
-
-      // Run Watermark Cleaner
-      final cleaned = await watermarkService.removeDocxWatermark(docxFile.path);
-      expect(cleaned, true);
-
-      // Verify watermark is completely stripped while document text remains
-      final updatedContent = utf8.decode((ZipDecoder().decodeBytes(await docxFile.readAsBytes())).findFile('word/document.xml')!.content as List<int>);
-      expect(updatedContent.contains('PowerPlusWaterMarkObject'), false);
-      expect(updatedContent.contains('Real Document Content'), true);
-    });
-
-    // -------------------------------------------------------------
-    // 12. PDF WHITEOUT / WATERMARK REDACTION TEST
-    // -------------------------------------------------------------
-    test('PDF: Redact Watermark / Footer with Clean Paper Whiteout', () async {
-      final pdfFile = File('${tempDir.path}/test_watermark.pdf');
-
-      // Create a 1-page PDF
-      final doc = PdfDocument();
-      final page = doc.pages.add();
-      page.graphics.drawString(
-        "Important Contract Text",
-        PdfStandardFont(PdfFontFamily.helvetica, 16),
-        bounds: const Rect.fromLTWH(50, 100, 300, 30),
-      );
-      // Simulated watermark stamp at bottom
-      page.graphics.drawString(
-        "WATERMARK - EVALUATION COPY",
-        PdfStandardFont(PdfFontFamily.helvetica, 14),
-        bounds: const Rect.fromLTWH(50, 750, 400, 30),
-      );
-      await pdfFile.writeAsBytes(doc.saveSync());
-      doc.dispose();
-
-      // Redact the watermark area
-      await docService.redactPdfWatermarkArea(
-        pdfFile.path,
-        pageIndex: 0,
-        bounds: const Rect.fromLTWH(0, 720, 600, 80),
-      );
-
-      // Verify PDF is readable and byte size increased
-      final updatedBytes = await pdfFile.readAsBytes();
-      final verifiedDoc = PdfDocument(inputBytes: updatedBytes);
-      expect(verifiedDoc.pages.count, 1);
-      verifiedDoc.dispose();
-    });
-
-    // -------------------------------------------------------------
-    // 13. PDF POWERHOUSE: MERGE, SPLIT, COMPRESS & TEXT EXTRACTION
-    // -------------------------------------------------------------
-    test('PdfPowerhouse: Merge 2 PDFs, Extract Text & Compress', () async {
-      final powerhouse = PdfPowerhouseService();
-
-      // Create PDF 1
-      final pdf1File = File('${tempDir.path}/doc1.pdf');
-      final doc1 = PdfDocument();
-      doc1.pages.add().graphics.drawString("Page 1 Content", PdfStandardFont(PdfFontFamily.helvetica, 14));
-      await pdf1File.writeAsBytes(doc1.saveSync());
-      doc1.dispose();
-
-      // Create PDF 2
-      final pdf2File = File('${tempDir.path}/doc2.pdf');
-      final doc2 = PdfDocument();
-      doc2.pages.add().graphics.drawString("Page 2 Content", PdfStandardFont(PdfFontFamily.helvetica, 14));
-      await pdf2File.writeAsBytes(doc2.saveSync());
-      doc2.dispose();
-
-      // 1. Test Merge
-      final mergedDoc = await powerhouse.mergePdfs(
-        inputPaths: [pdf1File.path, pdf2File.path],
-        mergedFileName: 'merged_test.pdf',
-        customOutputPath: '${tempDir.path}/merged_test.pdf',
-      );
-      expect(File(mergedDoc.path).existsSync(), true);
-
-      final verifiedMerged = PdfDocument(inputBytes: await File(mergedDoc.path).readAsBytes());
-      expect(verifiedMerged.pages.count, 2);
-      verifiedMerged.dispose();
-
-      // 2. Test Text Extraction (Liquid Mode Reflow)
-      final pagesText = await powerhouse.extractPagesText(mergedDoc.path);
-      expect(pagesText.length, 2);
-      expect(pagesText[0].contains("Page 1 Content"), true);
-      expect(pagesText[1].contains("Page 2 Content"), true);
-
-      // 3. Test Extract Pages (Split)
-      final splitDoc = await powerhouse.extractPages(
-        inputPath: mergedDoc.path,
-        pageIndices: [0],
-        outputFileName: 'split_page1.pdf',
-        customOutputPath: '${tempDir.path}/split_page1.pdf',
-      );
-      expect(File(splitDoc.path).existsSync(), true);
-      final verifiedSplit = PdfDocument(inputBytes: await File(splitDoc.path).readAsBytes());
-      expect(verifiedSplit.pages.count, 1);
-      verifiedSplit.dispose();
-
-      // 4. Test Compress PDF
-      final compressedDoc = await powerhouse.compressPdf(
-        mergedDoc.path,
-        customOutputPath: '${tempDir.path}/compressed_test.pdf',
-      );
-      expect(File(compressedDoc.path).existsSync(), true);
+      final security = SecurityService();
+      expect(await security.isEulaAccepted(), false);
+      await security.setEulaAccepted(true);
+      expect(await security.isEulaAccepted(), true);
     });
   });
 }

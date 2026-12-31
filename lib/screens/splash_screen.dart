@@ -59,12 +59,12 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
       await Future.delayed(const Duration(milliseconds: 1200));
       if (!mounted || _hasNavigated) return;
 
-      // Check EULA status safely with timeout
+      // Check EULA status safely — fail closed on timeout so mandatory terms are never bypassed
       bool isEulaAccepted = false;
       try {
         isEulaAccepted = await _securityService.isEulaAccepted().timeout(
           const Duration(seconds: 3),
-          onTimeout: () => true, // Fallback to true if previously initialized
+          onTimeout: () => false,
         );
       } catch (e) {
         debugPrint("EULA check exception: $e");
@@ -81,7 +81,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
       _safeNavigate(const HomeScreen());
     } catch (e, stack) {
       debugPrint("Startup navigation error: $e\n$stack");
-      _safeNavigate(const HomeScreen());
+      _safeNavigate(const EulaScreen());
     }
   }
 
@@ -193,7 +193,14 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                   ),
                   icon: const Icon(Icons.arrow_forward, size: 18),
                   label: const Text("Enter SG Reader", style: TextStyle(fontWeight: FontWeight.bold)),
-                  onPressed: () => _safeNavigate(const HomeScreen()),
+                  onPressed: () async {
+                    final accepted = await _securityService.isEulaAccepted().timeout(
+                      const Duration(seconds: 2),
+                      onTimeout: () => false,
+                    );
+                    if (!mounted) return;
+                    _safeNavigate(accepted ? const HomeScreen() : const EulaScreen());
+                  },
                 ),
               ] else ...[
                 const SizedBox(

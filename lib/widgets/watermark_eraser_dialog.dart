@@ -90,6 +90,9 @@ class _WatermarkEraserDialogState extends State<WatermarkEraserDialog> {
     } catch (e) {
       if (mounted) {
         setState(() => _isProcessing = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error erasing region: $e')),
+        );
       }
     }
   }

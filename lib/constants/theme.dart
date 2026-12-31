@@ -53,9 +53,7 @@ class SGTheme {
         primary: accent,
         secondary: accentHover,
         surface: surface,
-        background: bgDark,
         onSurface: text,
-        onBackground: text,
       ),
       dividerColor: border,
     );

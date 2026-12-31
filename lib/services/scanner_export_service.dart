@@ -1,5 +1,5 @@
+import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui';
 import 'package:archive/archive.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,7 +12,6 @@ enum ExportFormat {
   docx,
   jpg,
   zip,
-  txt,
 }
 
 class ExportResult {
@@ -38,16 +37,14 @@ class ScannerExportService {
     Directory? customOutputDir,
   }) async {
     final sanitizedName = baseFileName.trim().replaceAll(RegExp(r'[^\w\s\-]'), '_');
+    final finalBaseName = sanitizedName.isEmpty ? 'SG_Scan' : sanitizedName;
+
     Directory docsDir;
     if (customOutputDir != null) {
       docsDir = customOutputDir;
     } else {
-      try {
-        final appDir = await getApplicationDocumentsDirectory();
-        docsDir = Directory('${appDir.path}/scanned_documents');
-      } catch (_) {
-        docsDir = Directory.systemTemp.createTempSync('sg_scans_');
-      }
+      final appDir = await getApplicationDocumentsDirectory();
+      docsDir = Directory('${appDir.path}/scanned_documents');
     }
     if (!await docsDir.exists()) {
       await docsDir.create(recursive: true);
@@ -55,15 +52,13 @@ class ScannerExportService {
 
     switch (format) {
       case ExportFormat.pdf:
-        return _exportAsPdf(pages, sanitizedName, docsDir);
+        return _exportAsPdf(pages, finalBaseName, docsDir);
       case ExportFormat.docx:
-        return _exportAsDocx(pages, sanitizedName, docsDir);
+        return _exportAsDocx(pages, finalBaseName, docsDir);
       case ExportFormat.jpg:
-        return _exportAsImages(pages, sanitizedName, docsDir);
+        return _exportAsImages(pages, finalBaseName, docsDir);
       case ExportFormat.zip:
-        return _exportAsZip(pages, sanitizedName, docsDir);
-      case ExportFormat.txt:
-        return _exportAsTxt(pages, sanitizedName, docsDir);
+        return _exportAsZip(pages, finalBaseName, docsDir);
     }
   }
 
@@ -74,36 +69,37 @@ class ScannerExportService {
     Directory dir,
   ) async {
     final pdfDocument = PdfDocument();
-    pdfDocument.pageSettings.margins.all = 0; // Edge to edge document scan
+    pdfDocument.pageSettings.margins.all = 0;
 
-    for (final page in pages) {
-      final pdfPage = pdfDocument.pages.add();
-      final PdfBitmap bitmap = PdfBitmap(page.processedBytes);
-      final double pageWidth = pdfPage.getClientSize().width;
-      final double pageHeight = pdfPage.getClientSize().height;
+    try {
+      for (final page in pages) {
+        final pdfPage = pdfDocument.pages.add();
+        final PdfBitmap bitmap = PdfBitmap(page.processedBytes);
+        final double pageWidth = pdfPage.getClientSize().width;
+        final double pageHeight = pdfPage.getClientSize().height;
 
-      // Draw image fitted to page
-      pdfPage.graphics.drawImage(
-        bitmap,
-        Rect.fromLTWH(0, 0, pageWidth, pageHeight),
+        pdfPage.graphics.drawImage(
+          bitmap,
+          Rect.fromLTWH(0, 0, pageWidth, pageHeight),
+        );
+      }
+
+      final List<int> bytes = pdfDocument.saveSync();
+      final file = File('${dir.path}/$name.pdf');
+      await file.writeAsBytes(bytes, flush: true);
+
+      return ExportResult(
+        filePath: file.path,
+        fileName: '$name.pdf',
+        docType: DocumentType.pdf,
+        fileSizeBytes: bytes.length,
       );
+    } finally {
+      pdfDocument.dispose();
     }
-
-    final List<int> bytes = pdfDocument.saveSync();
-    pdfDocument.dispose();
-
-    final file = File('${dir.path}/$name.pdf');
-    await file.writeAsBytes(bytes, flush: true);
-
-    return ExportResult(
-      filePath: file.path,
-      fileName: '$name.pdf',
-      docType: DocumentType.pdf,
-      fileSizeBytes: bytes.length,
-    );
   }
 
-  /// 2. Export as OpenXML Word Document (.docx) with embedded scanned pages
+  /// 2. Export as OpenXML Word Document (.docx) with strict UTF-8 encoding
   static Future<ExportResult> _exportAsDocx(
     List<ScannedPage> pages,
     String name,
@@ -111,52 +107,44 @@ class ScannerExportService {
   ) async {
     final archive = Archive();
 
-    // 1. [Content_Types].xml
-    final contentTypesXml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    final contentTypesBytes = utf8.encode('''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Default Extension="jpeg" ContentType="image/jpeg"/>
   <Default Extension="jpg" ContentType="image/jpeg"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-</Types>''';
-    archive.addFile(ArchiveFile('[Content_Types].xml', contentTypesXml.length, contentTypesXml.codeUnits));
+</Types>''');
+    archive.addFile(ArchiveFile('[Content_Types].xml', contentTypesBytes.length, contentTypesBytes));
 
-    // 2. _rels/.rels
-    final rootRelsXml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    final rootRelsBytes = utf8.encode('''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>''';
-    archive.addFile(ArchiveFile('_rels/.rels', rootRelsXml.length, rootRelsXml.codeUnits));
+</Relationships>''');
+    archive.addFile(ArchiveFile('_rels/.rels', rootRelsBytes.length, rootRelsBytes));
 
-    // 3. word/_rels/document.xml.rels
     final relsBuffer = StringBuffer();
     relsBuffer.writeln('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>');
     relsBuffer.writeln('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">');
-
     for (int i = 0; i < pages.length; i++) {
       final rId = 'rId${i + 1}';
       final target = 'media/image${i + 1}.jpg';
       relsBuffer.writeln('  <Relationship Id="$rId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="$target"/>');
     }
     relsBuffer.writeln('</Relationships>');
-    final docRelsStr = relsBuffer.toString();
-    archive.addFile(ArchiveFile('word/_rels/document.xml.rels', docRelsStr.length, docRelsStr.codeUnits));
+    final docRelsBytes = utf8.encode(relsBuffer.toString());
+    archive.addFile(ArchiveFile('word/_rels/document.xml.rels', docRelsBytes.length, docRelsBytes));
 
-    // 4. word/document.xml
     final docBuffer = StringBuffer();
     docBuffer.writeln('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>');
     docBuffer.writeln('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">');
     docBuffer.writeln('  <w:body>');
-
-    // Title paragraph
     docBuffer.writeln('    <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="32"/><w:color w:val="B04A24"/></w:rPr><w:t>Social Googol Scanned Document</w:t></w:r></w:p>');
     docBuffer.writeln('    <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="18"/><w:color w:val="777777"/></w:rPr><w:t>Total Pages: ${pages.length} • 100% On-Device Processed</w:t></w:r></w:p>');
 
     for (int i = 0; i < pages.length; i++) {
       final rId = 'rId${i + 1}';
       docBuffer.writeln('    <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="22"/></w:rPr><w:t>Page ${i + 1}</w:t></w:r></w:p>');
-      // Drawing element containing the image (width: 5.8in, height: 7.7in in EMUs: 1in = 914400 EMUs)
       docBuffer.writeln('''    <w:p>
       <w:pPr><w:jc w:val="center"/></w:pPr>
       <w:r>
@@ -186,7 +174,6 @@ class ScannerExportService {
         </w:drawing>
       </w:r>
     </w:p>''');
-      // Page break between pages
       if (i < pages.length - 1) {
         docBuffer.writeln('    <w:p><w:r><w:br w:type="page"/></w:r></w:p>');
       }
@@ -194,19 +181,20 @@ class ScannerExportService {
 
     docBuffer.writeln('  </w:body>');
     docBuffer.writeln('</w:document>');
-    final docStr = docBuffer.toString();
-    archive.addFile(ArchiveFile('word/document.xml', docStr.length, docStr.codeUnits));
+    final docBytes = utf8.encode(docBuffer.toString());
+    archive.addFile(ArchiveFile('word/document.xml', docBytes.length, docBytes));
 
-    // 5. Add media files
     for (int i = 0; i < pages.length; i++) {
       final imgBytes = pages[i].processedBytes;
       archive.addFile(ArchiveFile('word/media/image${i + 1}.jpg', imgBytes.length, imgBytes));
     }
 
-    final zipEncoder = ZipEncoder();
-    final List<int>? encodedZip = zipEncoder.encode(archive);
+    final encodedZip = ZipEncoder().encode(archive);
+    if (encodedZip == null) {
+      throw Exception('Failed to encode scanned Word document.');
+    }
     final file = File('${dir.path}/$name.docx');
-    await file.writeAsBytes(encodedZip ?? [], flush: true);
+    await file.writeAsBytes(encodedZip, flush: true);
 
     return ExportResult(
       filePath: file.path,
@@ -225,7 +213,6 @@ class ScannerExportService {
     final mainFile = File('${dir.path}/$name.jpg');
     await mainFile.writeAsBytes(pages.first.processedBytes, flush: true);
 
-    // If multiple pages, save secondary pages with suffix
     if (pages.length > 1) {
       for (int i = 1; i < pages.length; i++) {
         final subFile = File('${dir.path}/${name}_page_${i + 1}.jpg');
@@ -236,12 +223,12 @@ class ScannerExportService {
     return ExportResult(
       filePath: mainFile.path,
       fileName: '$name.jpg',
-      docType: DocumentType.unknown, // Image format
+      docType: DocumentType.unknown,
       fileSizeBytes: mainFile.lengthSync(),
     );
   }
 
-  /// 4. Export as ZIP bundle containing all pages
+  /// 4. Export as ZIP bundle containing all pages and UTF-8 manifest
   static Future<ExportResult> _exportAsZip(
     List<ScannedPage> pages,
     String name,
@@ -253,45 +240,21 @@ class ScannerExportService {
       archive.addFile(ArchiveFile('page_${i + 1}.jpg', pBytes.length, pBytes));
     }
 
-    // Add manifest
-    final manifest = 'Social Googol SG Reader Document Scan\nDocument: $name\nPages: ${pages.length}\nDate: ${DateTime.now().toIso8601String()}\n100% On-Device Air-Gapped Processing';
-    archive.addFile(ArchiveFile('manifest.txt', manifest.length, manifest.codeUnits));
+    final manifestBytes = utf8.encode(
+      'Social Googol SG Reader Document Scan\nDocument: $name\nPages: ${pages.length}\nDate: ${DateTime.now().toIso8601String()}\n100% On-Device Air-Gapped Processing',
+    );
+    archive.addFile(ArchiveFile('manifest.txt', manifestBytes.length, manifestBytes));
 
-    final zipEncoder = ZipEncoder();
-    final List<int>? encoded = zipEncoder.encode(archive);
+    final encoded = ZipEncoder().encode(archive);
+    if (encoded == null) {
+      throw Exception('Failed to encode ZIP archive.');
+    }
     final file = File('${dir.path}/$name.zip');
-    await file.writeAsBytes(encoded ?? [], flush: true);
+    await file.writeAsBytes(encoded, flush: true);
 
     return ExportResult(
       filePath: file.path,
       fileName: '$name.zip',
-      docType: DocumentType.unknown,
-      fileSizeBytes: file.lengthSync(),
-    );
-  }
-
-  /// 5. Export as TXT Record
-  static Future<ExportResult> _exportAsTxt(
-    List<ScannedPage> pages,
-    String name,
-    Directory dir,
-  ) async {
-    final file = File('${dir.path}/$name.txt');
-    final content = '''========================================
-SOCIAL GOOGOL - SG READER DOCUMENT SCAN
-Secure to Grow - सुरक्षा से ग्रोथ तक
-========================================
-Document Name : $name
-Total Pages   : ${pages.length}
-Scan Date     : ${DateTime.now().toLocal()}
-Security Mode : 100% Offline Sandbox • Zero Cloud Storage
-========================================
-''';
-    await file.writeAsString(content, flush: true);
-
-    return ExportResult(
-      filePath: file.path,
-      fileName: '$name.txt',
       docType: DocumentType.unknown,
       fileSizeBytes: file.lengthSync(),
     );

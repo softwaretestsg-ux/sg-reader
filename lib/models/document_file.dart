@@ -1,5 +1,7 @@
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
+import '../services/document_crypto_service.dart';
 
 enum DocumentType {
   pdf,
@@ -80,14 +82,18 @@ class DocumentFile {
             return DocumentType.word;
           }
 
-          // Check OLE2 Compound File (0xD0 0xCF 0x11 0xE0) for legacy Office (.xls, .doc, .ppt)
-          if (bytes.length >= 8 &&
-              bytes[0] == 0xD0 && bytes[1] == 0xCF && bytes[2] == 0x11 && bytes[3] == 0xE0) {
-            final ascii = String.fromCharCodes(bytes);
-            if (ascii.contains('Workbook') || ascii.contains('Book')) return DocumentType.excel;
-            if (ascii.contains('WordDocument')) return DocumentType.word;
-            if (ascii.contains('PowerPoint')) return DocumentType.powerpoint;
-            return DocumentType.excel; // Most common legacy compound
+          // Check OLE2 Compound File (0xD0 0xCF 0x11 0xE0) for encrypted OOXML or legacy Office (.xls, .doc, .ppt)
+          if (bytes.length >= 8 && DocumentCryptoService.isOle2Bytes(Uint8List.fromList(bytes))) {
+            final fullBytes = file.readAsBytesSync();
+            // Do NOT misclassify encrypted OOXML (.docx/.xlsx/.pptx) as Excel when extension/MIME are missing
+            if (DocumentCryptoService.isEncryptedOfficeBytes(fullBytes)) {
+              return DocumentType.unknown;
+            }
+            final legacyType = DocumentCryptoService.detectOle2LegacyOfficeType(fullBytes);
+            if (legacyType != null) {
+              return legacyType;
+            }
+            return DocumentType.unknown;
           }
         }
       }

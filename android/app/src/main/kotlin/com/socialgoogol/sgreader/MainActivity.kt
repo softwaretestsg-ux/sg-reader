@@ -20,6 +20,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.socialgoogol.sgreader/open_file"
@@ -27,6 +28,12 @@ class MainActivity : FlutterActivity() {
     private var initialFileMap: Map<String, Any>? = null
     private var methodChannel: MethodChannel? = null
     private var pendingPickResult: MethodChannel.Result? = null
+    private val cryptoExecutor = Executors.newSingleThreadExecutor()
+
+    override fun onDestroy() {
+        cryptoExecutor.shutdownNow()
+        super.onDestroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,28 +100,7 @@ class MainActivity : FlutterActivity() {
                             }
                         }
 
-                        // 3. Fallback search & delete by filename in standard device storage directories
-                        if (!name.isNullOrBlank()) {
-                            try {
-                                val publicDirs = listOf(
-                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
-                                    Environment.getExternalStorageDirectory()
-                                )
-                                for (dir in publicDirs) {
-                                    if (dir != null && dir.exists()) {
-                                        val candidate = File(dir, name)
-                                        if (candidate.exists()) {
-                                            if (candidate.delete()) wasDeleted = true
-                                        }
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                e.printStackTrace()
-                            }
-                        }
-
-                        // 4. Delete via MediaStore if file is indexed
+                        // 3. Delete via MediaStore if exact full path is indexed
                         val candidatePath = if (!originalPath.isNullOrBlank()) originalPath else path
                         if (!candidatePath.isNullOrBlank() && candidatePath.startsWith("/storage")) {
                             try {
@@ -126,11 +112,11 @@ class MainActivity : FlutterActivity() {
                                 )
                                 if (count > 0) wasDeleted = true
                             } catch (e: Exception) {
-                                // Ignore
+                                e.printStackTrace()
                             }
                         }
 
-                        // 5. Delete internal sandbox cache copy
+                        // 4. Delete internal sandbox cache copy
                         if (!path.isNullOrBlank()) {
                             try {
                                 val cacheFile = File(path)
@@ -143,6 +129,76 @@ class MainActivity : FlutterActivity() {
                         }
 
                         result.success(wasDeleted)
+                    }
+                    "writeFileBack" -> {
+                        val sourcePath = call.argument<String>("sourcePath")
+                        val originalPath = call.argument<String>("originalPath")
+                        val uriStr = call.argument<String>("uri")
+                        if (sourcePath.isNullOrBlank() || !File(sourcePath).exists()) {
+                            result.error("SOURCE_MISSING", "Source file does not exist.", null)
+                            return@setMethodCallHandler
+                        }
+                        val sourceFile = File(sourcePath)
+                        var savedTo = "copy_only"
+                        var finalPath = sourcePath
+
+                        // 1. Prefer writing back via tracked SAF ContentResolver URI
+                        if (!uriStr.isNullOrBlank()) {
+                            try {
+                                val targetUri = Uri.parse(uriStr)
+                                contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+                                    sourceFile.inputStream().use { input ->
+                                        input.copyTo(out)
+                                    }
+                                    out.flush()
+                                    savedTo = "original_uri"
+                                    finalPath = if (!originalPath.isNullOrBlank()) originalPath else sourcePath
+                                }
+                            } catch (e: Exception) {
+                                e.printStackTrace()
+                            }
+                        }
+
+                        // 2. Fallback: write directly to verified originalPath if writable
+                        if (savedTo == "copy_only" && !originalPath.isNullOrBlank()) {
+                            try {
+                                val origFile = File(originalPath)
+                                if (origFile.exists() && origFile.canWrite()) {
+                                    sourceFile.inputStream().use { input ->
+                                        FileOutputStream(origFile, false).use { out ->
+                                            input.copyTo(out)
+                                            out.flush()
+                                        }
+                                    }
+                                    savedTo = "original_path"
+                                    finalPath = originalPath
+                                }
+                            } catch (e: Exception) {
+                                e.printStackTrace()
+                            }
+                        }
+
+                        result.success(mapOf("savedTo" to savedTo, "path" to finalPath))
+                    }
+                    "decryptOfficeDocument" -> {
+                        val filePath = call.argument<String>("path")
+                        val password = call.argument<String>("password")
+                        if (filePath.isNullOrBlank() || password == null) {
+                            result.error("INVALID_ARGS", "Missing path or password.", null)
+                            return@setMethodCallHandler
+                        }
+                        cryptoExecutor.execute {
+                            try {
+                                val decrypted = OfficeDecryptor.decryptFile(filePath, password)
+                                runOnUiThread { result.success(decrypted) }
+                            } catch (e: InvalidOfficePasswordException) {
+                                runOnUiThread { result.error("INVALID_PASSWORD", e.message, null) }
+                            } catch (e: UnsupportedOfficeEncryptionException) {
+                                runOnUiThread { result.error("UNSUPPORTED_ENCRYPTION", e.message, null) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("DECRYPT_FAILED", e.message ?: "Decryption failed.", null) }
+                            }
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -324,9 +380,11 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-            // Ensure proper cache directory
-            val cacheDir = File(cacheDir, "opened_docs").apply { mkdirs() }
-            val destinationFile = File(cacheDir, fileName)
+            // Sanitize filename to prevent path traversal and isolate per-URI to prevent collisions
+            val safeFileName = sanitizeFileName(fileName)
+            val uriBucket = (uri.toString().hashCode().toLong() and 0xFFFFFFFFL).toString(16)
+            val cacheDir = File(cacheDir, "opened_docs/$uriBucket").apply { mkdirs() }
+            val destinationFile = File(cacheDir, safeFileName)
 
             contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destinationFile).use { output ->
@@ -343,7 +401,7 @@ class MainActivity : FlutterActivity() {
                     "path" to destinationFile.absolutePath,
                     "originalPath" to originalPath,
                     "uri" to uri.toString(),
-                    "name" to fileName,
+                    "name" to safeFileName,
                     "sizeInBytes" to fileSize,
                     "mimeType" to mimeType
                 )
@@ -354,6 +412,14 @@ class MainActivity : FlutterActivity() {
             e.printStackTrace()
             null
         }
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace("..", "_")
+            .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            .trim()
+        return if (base.isEmpty()) "shared_document" else base
     }
 
     private fun getPathFromUri(context: Context, uri: Uri): String? {

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../constants/branding.dart';
 import '../constants/legal_terms.dart';
 import '../constants/theme.dart';
 import '../services/security_service.dart';

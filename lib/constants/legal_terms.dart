@@ -3,7 +3,7 @@ class LegalTerms {
   static const String eulaTitle = "End-User License Agreement & Liability Disclaimer";
   
   static const String disclaimerSummary = 
-      "By tapping 'I Agree & Proceed', you acknowledge that Social Googol provides "
+      "By tapping 'I Agree & Continue', you acknowledge that Social Googol provides "
       "SG Reader as a free, lightweight document viewer and editor on an 'AS-IS' basis. "
       "Social Googol disclaims all liability for data loss, document corruption, or "
       "business interruption.";

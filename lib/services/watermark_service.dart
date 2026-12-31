@@ -104,10 +104,14 @@ class WatermarkService {
         }
       }
 
+      if (!modified) {
+        return false;
+      }
+
       final outPath = outputPath ?? docxPath;
       final encoded = ZipEncoder().encode(newArchive);
       if (encoded != null) {
-        await File(outPath).writeAsBytes(encoded);
+        await File(outPath).writeAsBytes(encoded, flush: true);
         return true;
       }
       return false;

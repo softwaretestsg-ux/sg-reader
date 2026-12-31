@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:ui' show Rect;
-import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:excel/excel.dart' as xls;
 import 'package:path_provider/path_provider.dart';
@@ -13,28 +12,69 @@ class _TableElement {
   _TableElement({required this.text, required this.rect});
 }
 
-/// 100% On-Device Photo-to-Spreadsheet Table Extractor
+/// 100% On-Device Photo-to-Spreadsheet Table Extractor (Bilingual: English & Hindi Devanagari)
 /// Converts paper tables, invoices, price lists, and schedules into editable Microsoft Excel (.xlsx) files.
 class TableExtractorService {
-  /// Extract a structured table from an image file and save as an Excel (.xlsx) document
-  Future<DocumentFile> extractTableToExcel(String imagePath, {String? customSheetName}) async {
+  /// Classifies a cell string into a numeric Excel value or text value.
+  /// Preserves leading-zero identifiers (e.g. "00123") as text while converting "0", "0.5", "1,250.75" to numbers.
+  static xls.CellValue parseCellValue(String raw) {
+    final cellValue = raw.trim();
+    if (cellValue.isEmpty) return xls.TextCellValue('');
+
+    final normalized = cellValue.replaceAll(',', '');
+    final isLeadingZeroCode = normalized.length > 1 &&
+        normalized.startsWith('0') &&
+        !normalized.startsWith('0.');
+
+    if (!isLeadingZeroCode) {
+      final numVal = num.tryParse(normalized);
+      if (numVal != null) {
+        return xls.DoubleCellValue(numVal.toDouble());
+      }
+    }
+    return xls.TextCellValue(cellValue);
+  }
+
+  /// Extract a structured table from an image file and save as an Excel (.xlsx) document.
+  Future<DocumentFile> extractTableToExcel(
+    String imagePath, {
+    String? customSheetName,
+    String? customOutputPath,
+    bool devanagariSupport = true,
+  }) async {
     final file = File(imagePath);
     if (!await file.exists()) {
-      throw Exception("Target image does not exist.");
+      throw Exception('Target image does not exist.');
     }
 
-    // 1. Run ML Kit Text Recognition with error shielding
+    // 1. Run ML Kit Text Recognition (Latin + optional Devanagari parity with OcrService)
     final inputImage = InputImage.fromFilePath(imagePath);
-    final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
-    RecognizedText recognizedText;
+    RecognizedText? recognizedText;
+
+    final latinRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
     try {
-      recognizedText = await recognizer.processImage(inputImage);
+      recognizedText = await latinRecognizer.processImage(inputImage);
     } finally {
-      await recognizer.close();
+      await latinRecognizer.close();
+    }
+
+    if (devanagariSupport) {
+      final devaRecognizer = TextRecognizer(script: TextRecognitionScript.devanagiri);
+      try {
+        final devaText = await devaRecognizer.processImage(inputImage);
+        if (devaText.blocks.isNotEmpty &&
+            (_containsDevanagari(devaText.text) || recognizedText.blocks.isEmpty)) {
+          recognizedText = devaText;
+        }
+      } catch (_) {
+        // Retain Latin recognition result if Devanagari model is unavailable
+      } finally {
+        await devaRecognizer.close();
+      }
     }
 
     if (recognizedText.blocks.isEmpty) {
-      throw Exception("No text or table cells detected in the captured image.");
+      throw Exception('No text or table cells detected in the captured image.');
     }
 
     // 2. Collect all recognized text elements with bounding boxes
@@ -52,7 +92,7 @@ class TableExtractorService {
     }
 
     if (elements.isEmpty) {
-      throw Exception("No readable text lines found in document.");
+      throw Exception('No readable text lines found in document.');
     }
 
     final double avgLineHeight = elementCount > 0 ? (totalHeight / elementCount) : 24.0;
@@ -73,7 +113,6 @@ class TableExtractorService {
         if ((el.rect.top - currentRowY).abs() <= rowThreshold) {
           currentRow.add(el);
         } else {
-          // Sort previous row horizontally from left to right
           currentRow.sort((a, b) => a.rect.left.compareTo(b.rect.left));
           rows.add(List.from(currentRow));
           currentRow = [el];
@@ -87,7 +126,6 @@ class TableExtractorService {
     }
 
     // 4. Determine column grid alignments across rows
-    // Find all distinct column X anchors
     final List<double> columnAnchors = [];
     final double colThreshold = avgLineHeight * 1.5;
 
@@ -97,7 +135,7 @@ class TableExtractorService {
         bool matched = false;
         for (int i = 0; i < columnAnchors.length; i++) {
           if ((columnAnchors[i] - cellLeft).abs() <= colThreshold) {
-            columnAnchors[i] = (columnAnchors[i] + cellLeft) / 2; // update average
+            columnAnchors[i] = (columnAnchors[i] + cellLeft) / 2;
             matched = true;
             break;
           }
@@ -112,9 +150,8 @@ class TableExtractorService {
     // 5. Build 2D matrix
     final List<List<String>> tableMatrix = [];
     for (final row in rows) {
-      final List<String> rowCells = List.filled(columnAnchors.length, "");
+      final List<String> rowCells = List.filled(columnAnchors.length, '');
       for (final cell in row) {
-        // Find best matching column index
         int bestCol = 0;
         double minDiff = double.infinity;
         for (int i = 0; i < columnAnchors.length; i++) {
@@ -125,7 +162,7 @@ class TableExtractorService {
           }
         }
         if (rowCells[bestCol].isNotEmpty) {
-          rowCells[bestCol] += " ${cell.text}";
+          rowCells[bestCol] += ' ${cell.text}';
         } else {
           rowCells[bestCol] = cell.text;
         }
@@ -135,7 +172,7 @@ class TableExtractorService {
 
     // 6. Generate Microsoft Excel (.xlsx) file
     final excel = xls.Excel.createExcel();
-    final sheetName = customSheetName ?? "Extracted_Table";
+    final sheetName = customSheetName ?? 'Extracted_Table';
     final defaultSheet = excel.getDefaultSheet();
     if (defaultSheet != null && defaultSheet != sheetName) {
       excel.rename(defaultSheet, sheetName);
@@ -147,26 +184,18 @@ class TableExtractorService {
       for (int c = 0; c < rowData.length; c++) {
         final cellValue = rowData[c].trim();
         if (cellValue.isEmpty) continue;
-
         final cellIndex = xls.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: r);
-        // Try parsing number
-        final numVal = num.tryParse(cellValue.replaceAll(',', ''));
-        if (numVal != null && !cellValue.startsWith('0')) {
-          sheet.cell(cellIndex).value = xls.DoubleCellValue(numVal.toDouble());
-        } else {
-          sheet.cell(cellIndex).value = xls.TextCellValue(cellValue);
-        }
+        sheet.cell(cellIndex).value = parseCellValue(cellValue);
       }
     }
 
     final excelBytes = excel.encode();
     if (excelBytes == null) {
-      throw Exception("Failed to encode spreadsheet workbook.");
+      throw Exception('Failed to encode spreadsheet workbook.');
     }
 
-    final appDir = await getApplicationDocumentsDirectory();
     final fileName = 'Table_Extracted_${DateTime.now().millisecondsSinceEpoch}.xlsx';
-    final savedPath = '${appDir.path}/$fileName';
+    final savedPath = customOutputPath ?? '${(await getApplicationDocumentsDirectory()).path}/$fileName';
 
     final outputFile = File(savedPath);
     await outputFile.writeAsBytes(excelBytes, flush: true);
@@ -178,5 +207,15 @@ class TableExtractorService {
       type: DocumentType.excel,
       lastOpened: DateTime.now(),
     );
+  }
+
+  static bool _containsDevanagari(String text) {
+    for (int i = 0; i < text.length; i++) {
+      final code = text.codeUnitAt(i);
+      if (code >= 0x0900 && code <= 0x097F) {
+        return true;
+      }
+    }
+    return false;
   }
 }

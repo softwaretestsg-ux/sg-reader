@@ -28,6 +28,7 @@ class _LiquidReaderViewState extends State<LiquidReaderView> {
   double _fontSize = 17.0;
   LiquidTheme _currentTheme = LiquidTheme.paper;
   int _activePage = 0;
+  int? _speakingPage;
   final ScrollController _scrollController = ScrollController();
 
   @override
@@ -40,6 +41,7 @@ class _LiquidReaderViewState extends State<LiquidReaderView> {
 
   @override
   void dispose() {
+    _ttsService.onStateChanged = null;
     _ttsService.stop();
     _scrollController.dispose();
     super.dispose();
@@ -81,14 +83,15 @@ class _LiquidReaderViewState extends State<LiquidReaderView> {
     }
   }
 
-  void _readCurrentPageAloud() {
-    if (_activePage < widget.pagesText.length) {
-      final text = widget.pagesText[_activePage];
-      if (_ttsService.playbackState == TtsPlaybackState.playing) {
-        _ttsService.pause();
-      } else {
-        _ttsService.speak(text);
-      }
+  void _readPageAloud(int pageIndex) {
+    if (pageIndex < 0 || pageIndex >= widget.pagesText.length) return;
+    final text = widget.pagesText[pageIndex];
+    if (_ttsService.playbackState == TtsPlaybackState.playing && _speakingPage == pageIndex) {
+      _ttsService.pause();
+    } else {
+      _activePage = pageIndex;
+      _speakingPage = pageIndex;
+      _ttsService.speak(text);
     }
   }
 
@@ -207,24 +210,26 @@ class _LiquidReaderViewState extends State<LiquidReaderView> {
                                   ),
                                 ),
                                 IconButton(
-                                  icon: const Icon(Icons.volume_up, size: 18),
+                                  icon: Icon(
+                                    _ttsService.playbackState == TtsPlaybackState.playing && _speakingPage == idx
+                                        ? Icons.pause
+                                        : Icons.volume_up,
+                                    size: 18,
+                                  ),
                                   color: const Color(0xFFB04A24),
-                                  tooltip: "Read Page Aloud (TTS)",
-                                  onPressed: () {
-                                    _activePage = idx;
-                                    _readCurrentPageAloud();
-                                  },
+                                  tooltip: 'Read Page ${idx + 1} Aloud (TTS)',
+                                  onPressed: () => _readPageAloud(idx),
                                 ),
                               ],
                             ),
                             const SizedBox(height: 6),
                             SelectableText(
-                              pageContent.isEmpty ? "[Blank Page]" : pageContent,
+                              pageContent.isEmpty ? '[Blank Page]' : pageContent,
                               style: TextStyle(
                                 fontSize: _fontSize,
                                 height: 1.7,
                                 color: _textColor,
-                                fontFamily: '-apple-system, Roboto, Calibri, sans-serif',
+                                fontFamily: 'Roboto',
                               ),
                             ),
                             const SizedBox(height: 16),
@@ -256,7 +261,7 @@ class _LiquidReaderViewState extends State<LiquidReaderView> {
                     size: 36,
                   ),
                   tooltip: _ttsService.playbackState == TtsPlaybackState.playing ? "Pause TTS" : "Listen Aloud",
-                  onPressed: _readCurrentPageAloud,
+                  onPressed: () => _readPageAloud(_activePage),
                 ),
                 const SizedBox(width: 6),
                 Column(

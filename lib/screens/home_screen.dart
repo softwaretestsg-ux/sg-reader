@@ -183,6 +183,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 Navigator.pop(ctx);
                 _openDocument(DocumentFile(
                   path: doc.path,
+                  originalPath: doc.originalPath,
+                  uri: doc.uri,
                   name: doc.name,
                   sizeInBytes: doc.sizeInBytes,
                   type: DocumentType.pdf,
@@ -197,6 +199,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 Navigator.pop(ctx);
                 _openDocument(DocumentFile(
                   path: doc.path,
+                  originalPath: doc.originalPath,
+                  uri: doc.uri,
                   name: doc.name,
                   sizeInBytes: doc.sizeInBytes,
                   type: DocumentType.word,
@@ -211,9 +215,27 @@ class _HomeScreenState extends State<HomeScreen> {
                 Navigator.pop(ctx);
                 _openDocument(DocumentFile(
                   path: doc.path,
+                  originalPath: doc.originalPath,
+                  uri: doc.uri,
                   name: doc.name,
                   sizeInBytes: doc.sizeInBytes,
                   type: DocumentType.excel,
+                  lastOpened: doc.lastOpened,
+                ));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.slideshow_outlined, color: Color(0xFFC43E1C)),
+              title: const Text("PowerPoint Presentation (PPTX)", style: TextStyle(color: SGTheme.text)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _openDocument(DocumentFile(
+                  path: doc.path,
+                  originalPath: doc.originalPath,
+                  uri: doc.uri,
+                  name: doc.name,
+                  sizeInBytes: doc.sizeInBytes,
+                  type: DocumentType.powerpoint,
                   lastOpened: doc.lastOpened,
                 ));
               },
@@ -486,6 +508,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _launchMergePdfPicker() async {
+    bool dialogShowing = false;
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
@@ -503,10 +526,9 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       final validPaths = result.paths.whereType<String>().toList();
-      if (validPaths.length < 2) return;
+      if (validPaths.length < 2 || !mounted) return;
 
-      bool dialogShowing = true;
-      if (!mounted) return;
+      dialogShowing = true;
       showDialog(
         context: context,
         barrierDismissible: false,
@@ -528,9 +550,11 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted) {
         if (dialogShowing) {
           Navigator.of(context, rootNavigator: true).pop();
+          dialogShowing = false;
         }
         await _docService.saveRecentDocument(mergedDoc);
         _loadData();
+        if (!mounted) return;
         Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => PdfViewerScreen(document: mergedDoc)),
@@ -538,6 +562,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } catch (e) {
       if (mounted) {
+        if (dialogShowing) {
+          Navigator.of(context, rootNavigator: true).pop();
+          dialogShowing = false;
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text("Failed to merge PDFs: $e"), backgroundColor: Colors.red),
         );
@@ -1243,9 +1271,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   onPressed: () async {
                     Navigator.pop(ctx);
                     final hasPerm = await _ensureStoragePermission();
-                    if (!hasPerm && mounted) {
-                      final recheck = await _docService.hasStoragePermission();
-                      if (!recheck) return;
+                    if (!hasPerm) {
+                      _showNotificationFeedback(
+                        title: "Permission Needed",
+                        subtitle: "After enabling All Files Access in Settings, tap Delete again.",
+                        isError: true,
+                      );
+                      return;
                     }
 
                     try {
@@ -1461,9 +1493,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   onPressed: () async {
                     Navigator.pop(ctx);
                     final hasPerm = await _ensureStoragePermission();
-                    if (!hasPerm && mounted) {
-                      final recheck = await _docService.hasStoragePermission();
-                      if (!recheck) return;
+                    if (!hasPerm) {
+                      _showNotificationFeedback(
+                        title: "Permission Needed",
+                        subtitle: "After enabling All Files Access in Settings, tap Delete again.",
+                        isError: true,
+                      );
+                      return;
                     }
 
                     try {
@@ -1518,16 +1554,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (doc != null) {
         if (doc.type == DocumentType.unknown) {
           if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: SGTheme.surface,
-              content: Text(
-                "Selected file '${doc.name}' is not a supported format. Please select a PDF, Excel (.xlsx, .csv), Word (.docx), or PowerPoint (.pptx) file.",
-                style: const TextStyle(color: SGTheme.text),
-              ),
-              duration: const Duration(seconds: 4),
-            ),
-          );
+          _showFormatSelectionDialog(doc);
           return;
         }
         _openDocument(doc);
@@ -2025,11 +2052,19 @@ class _HomeScreenState extends State<HomeScreen> {
                                         borderRadius: BorderRadius.circular(10),
                                         side: const BorderSide(color: SGTheme.border),
                                       ),
-                                      onSelected: (val) {
+                                      onSelected: (val) async {
                                         if (val == 'open') {
                                           _openDocument(doc);
                                         } else if (val == 'share') {
-                                          Share.shareXFiles([XFile(doc.path)], text: "Sharing ${doc.name} via Social Googol's SG Reader");
+                                          try {
+                                            await Share.shareXFiles([XFile(doc.path)], text: "Sharing ${doc.name} via Social Googol's SG Reader");
+                                          } catch (e) {
+                                            _showNotificationFeedback(
+                                              title: "Share Failed",
+                                              subtitle: "Error sharing file: $e",
+                                              isError: true,
+                                            );
+                                          }
                                         } else if (val == 'remove') {
                                           _removeSingleRecentDocument(doc);
                                         } else if (val == 'delete') {

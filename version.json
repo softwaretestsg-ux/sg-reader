@@ -1,6 +1,6 @@
 {
-  "version_code": 1,
-  "version_name": "1.0.0",
-  "download_url": "https://www.socialgoogol.com/download/sg-reader-release.apk",
-  "release_notes": "Initial release of Social Googol's SG Reader with 100% offline PDF, Excel, Word, and PPT support, Biometric App Lock, and full legal indemnity protection."
+  "version_code": 50,
+  "version_name": "1.8.0",
+  "download_url": "https://github.com/softwaretestsg-ux/sg-reader/releases/download/v1.8.0/SG-Reader-v1.8.0.apk",
+  "release_notes": "Unified password-protected PDF & Office (DOCX/XLSX/PPTX) unlock, safe storage write-back & deletion, UTF-8 Hindi DOCX exports, Fill & Sign persistence, Split/Extract Pages UI, PPTX non-sequential in-place editing, Excel multi-sheet fix, bilingual Table Extractor, and full static analysis CI gate."
 }

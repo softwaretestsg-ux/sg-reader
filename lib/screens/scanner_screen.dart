@@ -2,7 +2,6 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
-import '../constants/branding.dart';
 import '../constants/theme.dart';
 import '../models/document_file.dart';
 import '../services/document_service.dart';
@@ -83,6 +82,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _isProcessingFilter = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error rotating page: $e')),
+      );
     }
   }
 
@@ -99,25 +101,33 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
     if (result != null && mounted) {
       setState(() => _isProcessingFilter = true);
-      final processed = await _scannerService.processPage(
-        result,
-        _currentPage.currentFilter,
-        _currentPage.rotationAngle,
-      );
-      if (!mounted) return;
-      setState(() {
-        _pages[_currentPageIndex] = ScannedPage(
-          id: _currentPage.id,
-          originalBytes: result,
-          processedBytes: processed,
-          currentFilter: _currentPage.currentFilter,
-          rotationAngle: _currentPage.rotationAngle,
+      try {
+        final processed = await _scannerService.processPage(
+          result,
+          _currentPage.currentFilter,
+          _currentPage.rotationAngle,
         );
-        _isProcessingFilter = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("✨ Document dewarped and straightened successfully!")),
-      );
+        if (!mounted) return;
+        setState(() {
+          _pages[_currentPageIndex] = ScannedPage(
+            id: _currentPage.id,
+            originalBytes: result,
+            processedBytes: processed,
+            currentFilter: _currentPage.currentFilter,
+            rotationAngle: _currentPage.rotationAngle,
+          );
+          _isProcessingFilter = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Document dewarped and straightened successfully.')),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _isProcessingFilter = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error reprocessing cropped page: $e')),
+        );
+      }
     }
   }
 
@@ -128,11 +138,19 @@ class _ScannerScreenState extends State<ScannerScreen> {
     );
 
     if (cleaned != null && mounted) {
+      // Persist cleaned image as the new base so subsequent filter/rotate actions never restore removed watermarks
       setState(() {
-        _currentPage.processedBytes = cleaned;
+        _pages[_currentPageIndex] = ScannedPage(
+          id: _currentPage.id,
+          originalBytes: cleaned,
+          processedBytes: cleaned,
+          currentFilter: ScanFilterType.original,
+          rotationAngle: 0,
+          corners: _currentPage.corners,
+        );
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("✨ Watermark removed from current page!")),
+        const SnackBar(content: Text('Watermark removed from current page.')),
       );
     }
   }

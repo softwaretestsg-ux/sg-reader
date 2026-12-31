@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as img;
 import '../constants/theme.dart';
 import '../services/scanner_service.dart';
 
@@ -25,6 +26,7 @@ class _PerspectiveCropperScreenState extends State<PerspectiveCropperScreen> {
   late Offset _bl;
   int? _activeCornerIndex; // 0: TL, 1: TR, 2: BR, 3: BL
   bool _isProcessing = false;
+  double _imageAspectRatio = 0.75; // fallback until decoded
 
   @override
   void initState() {
@@ -33,6 +35,35 @@ class _PerspectiveCropperScreenState extends State<PerspectiveCropperScreen> {
     _tr = widget.initialCorners.topRight;
     _br = widget.initialCorners.bottomRight;
     _bl = widget.initialCorners.bottomLeft;
+
+    try {
+      final decoded = img.decodeImage(widget.imageBytes);
+      if (decoded != null && decoded.height > 0) {
+        _imageAspectRatio = decoded.width / decoded.height;
+      }
+    } catch (_) {
+      // Keep safe default ratio if header decode fails
+    }
+  }
+
+  /// Computes the exact fitted image rectangle for BoxFit.contain inside [containerSize].
+  Rect _computeFittedImageRect(Size containerSize) {
+    if (containerSize.width <= 0 || containerSize.height <= 0) {
+      return Rect.zero;
+    }
+    final containerRatio = containerSize.width / containerSize.height;
+    double fitW;
+    double fitH;
+    if (_imageAspectRatio > containerRatio) {
+      fitW = containerSize.width;
+      fitH = fitW / _imageAspectRatio;
+    } else {
+      fitH = containerSize.height;
+      fitW = fitH * _imageAspectRatio;
+    }
+    final left = (containerSize.width - fitW) / 2.0;
+    final top = (containerSize.height - fitH) / 2.0;
+    return Rect.fromLTWH(left, top, fitW, fitH);
   }
 
   void _resetCorners() {
@@ -61,7 +92,7 @@ class _PerspectiveCropperScreenState extends State<PerspectiveCropperScreen> {
       if (mounted) {
         setState(() => _isProcessing = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Cropping error: $e")),
+          SnackBar(content: Text('Cropping error: $e')),
         );
       }
     }
@@ -74,122 +105,121 @@ class _PerspectiveCropperScreenState extends State<PerspectiveCropperScreen> {
       appBar: AppBar(
         backgroundColor: SGTheme.surface,
         title: const Text(
-          "Adjust Document Corners",
+          'Adjust Document Corners',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: SGTheme.text),
         ),
         actions: [
           TextButton.icon(
             icon: const Icon(Icons.refresh, color: SGTheme.accent, size: 18),
-            label: const Text("Reset", style: TextStyle(color: SGTheme.accent, fontSize: 13)),
+            label: const Text('Reset', style: TextStyle(color: SGTheme.accent, fontSize: 13)),
             onPressed: _resetCorners,
           ),
         ],
       ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final boxW = constraints.maxWidth;
-          final boxH = constraints.maxHeight - 80;
+      body: Column(
+        children: [
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
+                  final imageRect = _computeFittedImageRect(boxSize);
 
-          return Column(
-            children: [
-              Expanded(
-                child: Center(
-                  child: Container(
-                    margin: const EdgeInsets.all(16),
-                    width: boxW,
-                    height: boxH,
-                    child: Stack(
+                  return Stack(
+                    children: [
+                      Positioned.fromRect(
+                        rect: imageRect,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            widget.imageBytes,
+                            fit: BoxFit.fill,
+                          ),
+                        ),
+                      ),
+                      Positioned.fill(
+                        child: GestureDetector(
+                          onPanDown: (details) => _onPanDown(details.localPosition, imageRect),
+                          onPanUpdate: (details) => _onPanUpdate(details.localPosition, imageRect),
+                          onPanEnd: (_) => setState(() => _activeCornerIndex = null),
+                          child: CustomPaint(
+                            painter: _QuadMeshPainter(
+                              imageRect: imageRect,
+                              tl: _tl,
+                              tr: _tr,
+                              br: _br,
+                              bl: _bl,
+                              activeIndex: _activeCornerIndex,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_isProcessing)
+                        Container(
+                          color: Colors.black54,
+                          child: const Center(
+                            child: CircularProgressIndicator(color: SGTheme.accent),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+          Container(
+            color: SGTheme.surface,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: SGTheme.textSecondary,
+                      side: const BorderSide(color: SGTheme.border),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: () => Navigator.pop(context, widget.imageBytes),
+                    child: const Text('Skip Cropping'),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  flex: 2,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: SGTheme.accent,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: _isProcessing ? null : _applyCrop,
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Positioned.fill(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: Image.memory(
-                              widget.imageBytes,
-                              fit: BoxFit.contain,
-                            ),
-                          ),
-                        ),
-                        // Interactive Cropping Mesh Overlay
-                        Positioned.fill(
-                          child: GestureDetector(
-                            onPanDown: (details) => _onPanDown(details.localPosition, boxW, boxH),
-                            onPanUpdate: (details) => _onPanUpdate(details.localPosition, boxW, boxH),
-                            onPanEnd: (_) => setState(() => _activeCornerIndex = null),
-                            child: CustomPaint(
-                              painter: _QuadMeshPainter(
-                                tl: _tl,
-                                tr: _tr,
-                                br: _br,
-                                bl: _bl,
-                                activeIndex: _activeCornerIndex,
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (_isProcessing)
-                          Container(
-                            color: Colors.black54,
-                            child: const Center(
-                              child: CircularProgressIndicator(color: SGTheme.accent),
-                            ),
-                          ),
+                        Icon(Icons.crop_outlined, size: 20),
+                        SizedBox(width: 8),
+                        Text('Dewarp & Continue', style: TextStyle(fontWeight: FontWeight.bold)),
                       ],
                     ),
                   ),
                 ),
-              ),
-
-              // Bottom Action Bar
-              Container(
-                color: SGTheme.surface,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: SGTheme.textSecondary,
-                          side: BorderSide(color: SGTheme.border),
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        ),
-                        onPressed: () => Navigator.pop(context, widget.imageBytes),
-                        child: const Text("Skip Cropping"),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      flex: 2,
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: SGTheme.accent,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        ),
-                        onPressed: _isProcessing ? null : _applyCrop,
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.crop_outlined, size: 20),
-                            SizedBox(width: 8),
-                            Text("Dewarp & Continue", style: TextStyle(fontWeight: FontWeight.bold)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-        },
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  void _onPanDown(Offset local, double w, double h) {
-    final normTouch = Offset(local.dx / w, local.dy / h);
+  void _onPanDown(Offset local, Rect imageRect) {
+    if (imageRect.width <= 0 || imageRect.height <= 0) return;
+    final normTouch = Offset(
+      (local.dx - imageRect.left) / imageRect.width,
+      (local.dy - imageRect.top) / imageRect.height,
+    );
     final corners = [_tl, _tr, _br, _bl];
     int closest = 0;
     double minD = (normTouch - corners[0]).distance;
@@ -202,16 +232,16 @@ class _PerspectiveCropperScreenState extends State<PerspectiveCropperScreen> {
       }
     }
 
-    if (minD < 0.20) {
+    if (minD < 0.22) {
       setState(() => _activeCornerIndex = closest);
     }
   }
 
-  void _onPanUpdate(Offset local, double w, double h) {
-    if (_activeCornerIndex == null) return;
+  void _onPanUpdate(Offset local, Rect imageRect) {
+    if (_activeCornerIndex == null || imageRect.width <= 0 || imageRect.height <= 0) return;
     final clamped = Offset(
-      (local.dx / w).clamp(0.01, 0.99),
-      (local.dy / h).clamp(0.01, 0.99),
+      ((local.dx - imageRect.left) / imageRect.width).clamp(0.01, 0.99),
+      ((local.dy - imageRect.top) / imageRect.height).clamp(0.01, 0.99),
     );
 
     setState(() {
@@ -234,6 +264,7 @@ class _PerspectiveCropperScreenState extends State<PerspectiveCropperScreen> {
 }
 
 class _QuadMeshPainter extends CustomPainter {
+  final Rect imageRect;
   final Offset tl;
   final Offset tr;
   final Offset br;
@@ -241,6 +272,7 @@ class _QuadMeshPainter extends CustomPainter {
   final int? activeIndex;
 
   _QuadMeshPainter({
+    required this.imageRect,
     required this.tl,
     required this.tr,
     required this.br,
@@ -248,25 +280,25 @@ class _QuadMeshPainter extends CustomPainter {
     this.activeIndex,
   });
 
+  Offset _toCanvas(Offset norm) => Offset(
+        imageRect.left + norm.dx * imageRect.width,
+        imageRect.top + norm.dy * imageRect.height,
+      );
+
   @override
   void paint(Canvas canvas, Size size) {
-    final pTL = Offset(tl.dx * size.width, tl.dy * size.height);
-    final pTR = Offset(tr.dx * size.width, tr.dy * size.height);
-    final pBR = Offset(br.dx * size.width, br.dy * size.height);
-    final pBL = Offset(bl.dx * size.width, bl.dy * size.height);
+    final pTL = _toCanvas(tl);
+    final pTR = _toCanvas(tr);
+    final pBR = _toCanvas(br);
+    final pBL = _toCanvas(bl);
 
-    // 1. Shaded Background Outside Polygon
     final bgPath = Path()
-      ..addRect(Rect.fromLTWH(0, 0, size.width, size.height))
+      ..addRect(imageRect)
       ..addPolygon([pTL, pTR, pBR, pBL], true)
       ..fillType = PathFillType.evenOdd;
 
-    canvas.drawPath(
-      bgPath,
-      Paint()..color = Colors.black.withOpacity(0.40),
-    );
+    canvas.drawPath(bgPath, Paint()..color = Colors.black.withOpacity(0.40));
 
-    // 2. Connecting Border Lines
     final borderPaint = Paint()
       ..color = SGTheme.accent
       ..strokeWidth = 2.5
@@ -281,55 +313,31 @@ class _QuadMeshPainter extends CustomPainter {
 
     canvas.drawPath(polyPath, borderPaint);
 
-    // 3. Grid guide lines
     final gridPaint = Paint()
       ..color = SGTheme.accent.withOpacity(0.35)
       ..strokeWidth = 1.0
       ..style = PaintingStyle.stroke;
 
-    // Horizontal thirds
-    for (double f in [0.33, 0.66]) {
-      final p1 = Offset.lerp(pTL, pBL, f)!;
-      final p2 = Offset.lerp(pTR, pBR, f)!;
-      canvas.drawLine(p1, p2, gridPaint);
-    }
-    // Vertical thirds
-    for (double f in [0.33, 0.66]) {
-      final p1 = Offset.lerp(pTL, pTR, f)!;
-      final p2 = Offset.lerp(pBL, pBR, f)!;
-      canvas.drawLine(p1, p2, gridPaint);
+    for (final f in [0.33, 0.66]) {
+      canvas.drawLine(Offset.lerp(pTL, pBL, f)!, Offset.lerp(pTR, pBR, f)!, gridPaint);
+      canvas.drawLine(Offset.lerp(pTL, pTR, f)!, Offset.lerp(pBL, pBR, f)!, gridPaint);
     }
 
-    // 4. Corner Handles
     final points = [pTL, pTR, pBR, pBL];
     for (int i = 0; i < points.length; i++) {
       final isActive = i == activeIndex;
       final radius = isActive ? 16.0 : 12.0;
 
-      // Outer glow / border
-      canvas.drawCircle(
-        points[i],
-        radius + 2,
-        Paint()..color = Colors.white,
-      );
-      // Inner terracotta circle
-      canvas.drawCircle(
-        points[i],
-        radius,
-        Paint()..color = SGTheme.accent,
-      );
-      // Center pin
-      canvas.drawCircle(
-        points[i],
-        4.0,
-        Paint()..color = Colors.white,
-      );
+      canvas.drawCircle(points[i], radius + 2, Paint()..color = Colors.white);
+      canvas.drawCircle(points[i], radius, Paint()..color = SGTheme.accent);
+      canvas.drawCircle(points[i], 4.0, Paint()..color = Colors.white);
     }
   }
 
   @override
   bool shouldRepaint(covariant _QuadMeshPainter oldDelegate) {
-    return oldDelegate.tl != tl ||
+    return oldDelegate.imageRect != imageRect ||
+        oldDelegate.tl != tl ||
         oldDelegate.tr != tr ||
         oldDelegate.br != br ||
         oldDelegate.bl != bl ||

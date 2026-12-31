@@ -50,51 +50,63 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      - name: Run Automated Proof Tests (Read, Edit, Save, Share)
+      - name: Run Static Analysis (flutter analyze)
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run Automated Proof & Structural Integrity Tests
         run: flutter test test/document_crud_test.dart
+
+      - name: Read Version From pubspec.yaml (Single Source of Truth)
+        id: version
+        run: |
+          RAW_VERSION=$(grep '^version:' pubspec.yaml | head -n1 | awk '{print $2}')
+          BUILD_NAME=${RAW_VERSION%%+*}
+          BUILD_NUM=${RAW_VERSION##*+}
+          echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $BUILD_NAME ($BUILD_NUM)"
 
       - name: Build Official Signed Release APK
         run: |
-          BUILD_NUM=${{ github.run_number }}
-          flutter build apk --release --build-number=$BUILD_NUM --build-name="1.7.0" --android-skip-build-dependency-validation
+          BUILD_NAME="${{ steps.version.outputs.build_name }}"
+          BUILD_NUM="${{ steps.version.outputs.build_num }}"
+          flutter build apk --release --build-number="$BUILD_NUM" --build-name="$BUILD_NAME" --android-skip-build-dependency-validation
           cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/SG-Reader.apk"
-          cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/SG-Reader-v1.7.0.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/SG-Reader-v${BUILD_NAME}.apk"
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SG-Reader-v1.7.0-Release
+          name: SG-Reader-v${{ steps.version.outputs.build_name }}-Release
           path: "build/app/outputs/flutter-apk/SG-Reader.apk"
 
       - name: Publish Direct APK Download on GitHub Releases
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/heads/main')
         with:
-          tag_name: v1.7.0
-          name: "Social Googol SG Reader (Major Release v1.7.0 - Top 5 Powerhouse)"
+          tag_name: v${{ steps.version.outputs.build_name }}
+          name: "Social Googol SG Reader (v${{ steps.version.outputs.build_name }} • Build ${{ steps.version.outputs.build_num }})"
           body: |
-            ### 🛡️ Social Googol's SG Reader - Official Android APK (v1.7.0)
+            ### Social Googol's SG Reader - Official Android APK (v${{ steps.version.outputs.build_name }} • Build ${{ steps.version.outputs.build_num }})
             **Tagline:** Secure to Grow - सुरक्षा से ग्रोथ तक
             **Website:** https://www.socialgoogol.com
             **Helpline:** +91 81262 10003
 
             ---
-            ### 🚀 What's New in v1.7.0 (The Top-5 Triple Powerhouse):
-            - **1. The PDF Powerhouse Suite:**
-              - **Digital Signature (Fill & Sign):** Fingerprint/pen canvas with legal ink colors (Royal Blue, Black, Crimson, Green) and 1-tap transparent placement onto any PDF page.
-              - **Smart PDF Compressor:** 1-tap offline compression optimizing streams and downsampling images for easy WhatsApp and email sharing (<2MB).
-              - **Multi-PDF Merge:** Select 2 or more PDFs to combine into a unified, organized document.
-              - **Page Split & Extraction:** Export select page ranges into standalone PDFs.
-            - **2. Photo-to-Spreadsheet (Table Extractor):**
-              - 100% on-device spatial table parsing: photograph any printed table, price list, invoice, or receipt and convert it directly into an editable Microsoft Excel (`.xlsx`) sheet.
-            - **3. Liquid Mode & Offline Text-to-Speech (TTS):**
-              - **Responsive Liquid Reflow:** Eliminates pinch fatigue by reflowing PDF pages into continuous mobile reading mode with font scaling (A-/A+) and reading themes (Paper White, Sepia Warmth, AMOLED Night).
-              - **Natural Voice Reader (TTS):** Listen to documents hands-free with background playback, speed control (0.75x to 2.0x), and bilingual language switching (English & Hindi).
-            - **Version Bump:**
-              - Updated to `v1.7.0 • Build 25`.
-
-            ### 📲 Direct 1-Click APK Download:
-            Download the official signed release directly to your Android device below:
+            ### What's Fixed in v1.8.0 (Structural Integrity & Password Unlock Release):
+            - **Unified Password-Protected Document Support (100% Offline):**
+              - PDFs (AES/RC4, user & owner locked) now decrypt in memory via `DocumentCryptoService` and render reliably on Android with password propagation to Liquid Reflow, Fill & Sign, Annotate, Watermark Redact, Compress, Split, and Merge.
+              - Password-protected Office files (`.docx`, `.xlsx`, `.pptx`) decrypt natively offline via ECMA-376 Standard & Agile decryption (`OfficeDecryptor.kt`).
+            - **Storage Safety & Save-Back Integrity:**
+              - Removed unsafe bare-filename deletion fallback in public directories.
+              - Added collision-safe sanitized cache directories and truthful write-back (`ContentResolver.openOutputStream` / writable path / persistent copy).
+              - Fixed `.xls` saves writing `.xlsx` bytes into `.xls` files.
+            - **PDF Powerhouse, UTF-8 Hindi DOCX & Sibling Parity:**
+              - Fill & Sign opens and indexes the signed PDF immediately with dynamic page-relative placement and single-dot strokes.
+              - Compress PDF indexes into Recents with Open/Share buttons; Split/Extract Pages is now wired into the PDF Powerhouse menu.
+              - Fixed UTF-8 encoding for Hindi Devanagari OCR and scanned DOCX/ZIP exports.
+              - Fixed JS filename escaping for apostrophes/backslashes in Word & Excel viewers.
+              - Fixed PPTX non-sequential slide discovery, in-place XML edits, Excel multi-sheet editing, Scanner watermark retention, Perspective Cropper coordinate mapping, Liquid TTS switching, EULA fail-closed guard, and bilingual Table Extractor numeric parsing.
           files: |
             build/app/outputs/flutter-apk/SG-Reader.apk
-            build/app/outputs/flutter-apk/SG-Reader-v1.7.0.apk
+            build/app/outputs/flutter-apk/SG-Reader-v${{ steps.version.outputs.build_name }}.apk

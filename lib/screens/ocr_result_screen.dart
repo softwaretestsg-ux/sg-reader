@@ -2,9 +2,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import '../constants/branding.dart';
 import '../constants/theme.dart';
 import '../models/document_file.dart';
+import '../services/document_service.dart';
 import '../services/ocr_service.dart';
 import 'docx_viewer_screen.dart';
 
@@ -93,6 +93,8 @@ class _OcrResultScreenState extends State<OcrResultScreen> {
         type: DocumentType.word,
         lastOpened: DateTime.now(),
       );
+      await DocumentService().saveRecentDocument(doc);
+      if (!mounted) return;
 
       Navigator.push(
         context,

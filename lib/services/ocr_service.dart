@@ -1,5 +1,5 @@
+import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
@@ -128,30 +128,34 @@ class OcrService {
     return false;
   }
 
-  /// Export recognized OCR text into a new Word (.docx) document
-  Future<String> exportToDocx(String text, String baseName) async {
-    final docsDir = await _getStorageDir();
+  /// Export recognized OCR text into a new Word (.docx) document using strict UTF-8 encoding
+  /// (safe for Hindi Devanagari, emojis, smart quotes, and special XML characters).
+  Future<String> exportToDocx(String text, String baseName, {Directory? customOutputDir}) async {
+    final docsDir = customOutputDir ?? await _getStorageDir();
+    if (!await docsDir.exists()) {
+      await docsDir.create(recursive: true);
+    }
     final sanitizedName = baseName.replaceAll(RegExp(r'[^\w\s\.-]'), '_');
-    final filePath = "${docsDir.path}/$sanitizedName.docx";
+    final filePath = '${docsDir.path}/$sanitizedName.docx';
     final file = File(filePath);
 
     final archive = Archive();
 
     // 1. [Content_Types].xml
-    const contentTypesXml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    final contentTypesBytes = utf8.encode('''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-</Types>''';
-    archive.addFile(ArchiveFile('[Content_Types].xml', contentTypesXml.length, contentTypesXml.codeUnits));
+</Types>''');
+    archive.addFile(ArchiveFile('[Content_Types].xml', contentTypesBytes.length, contentTypesBytes));
 
     // 2. _rels/.rels
-    const rootRelsXml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    final rootRelsBytes = utf8.encode('''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>''';
-    archive.addFile(ArchiveFile('_rels/.rels', rootRelsXml.length, rootRelsXml.codeUnits));
+</Relationships>''');
+    archive.addFile(ArchiveFile('_rels/.rels', rootRelsBytes.length, rootRelsBytes));
 
     // 3. word/document.xml
     final docBuffer = StringBuffer();
@@ -164,31 +168,36 @@ class OcrService {
       final safeText = p
           .replaceAll('&', '&amp;')
           .replaceAll('<', '&lt;')
-          .replaceAll('>', '&gt;');
-      docBuffer.writeln('    <w:p><w:r><w:t>$safeText</w:t></w:r></w:p>');
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&apos;');
+      docBuffer.writeln('    <w:p><w:r><w:t xml:space="preserve">$safeText</w:t></w:r></w:p>');
     }
 
     docBuffer.writeln('  </w:body>');
     docBuffer.writeln('</w:document>');
 
-    final docXmlStr = docBuffer.toString();
-    archive.addFile(ArchiveFile('word/document.xml', docXmlStr.length, docXmlStr.codeUnits));
+    final docXmlBytes = utf8.encode(docBuffer.toString());
+    archive.addFile(ArchiveFile('word/document.xml', docXmlBytes.length, docXmlBytes));
 
-    // Encode zip
     final encoded = ZipEncoder().encode(archive);
-    if (encoded != null) {
-      await file.writeAsBytes(encoded);
+    if (encoded == null) {
+      throw Exception('Failed to encode OCR Word document.');
     }
+    await file.writeAsBytes(encoded, flush: true);
     return filePath;
   }
 
   /// Save recognized OCR text into a plain text (.txt) file
-  Future<String> exportToTxt(String text, String baseName) async {
-    final docsDir = await _getStorageDir();
+  Future<String> exportToTxt(String text, String baseName, {Directory? customOutputDir}) async {
+    final docsDir = customOutputDir ?? await _getStorageDir();
+    if (!await docsDir.exists()) {
+      await docsDir.create(recursive: true);
+    }
     final sanitizedName = baseName.replaceAll(RegExp(r'[^\w\s\.-]'), '_');
-    final filePath = "${docsDir.path}/$sanitizedName.txt";
+    final filePath = '${docsDir.path}/$sanitizedName.txt';
     final file = File(filePath);
-    await file.writeAsString(text);
+    await file.writeAsString(text, encoding: utf8, flush: true);
     return filePath;
   }
 }

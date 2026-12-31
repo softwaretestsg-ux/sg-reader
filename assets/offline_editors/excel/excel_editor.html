@@ -320,29 +320,60 @@
       }
     }
 
+    function getActiveSheetIndex() {
+      if (!xs) return 0;
+      if (xs.sheet && xs.sheet.data && Array.isArray(xs.datas)) {
+        var idx = xs.datas.indexOf(xs.sheet.data);
+        if (idx >= 0) return idx;
+      }
+      var activeTab = document.querySelector('.x-spreadsheet-bottombar .x-spreadsheet-menu > li.active');
+      if (activeTab && activeTab.parentNode) {
+        var siblings = Array.prototype.filter.call(activeTab.parentNode.children, function(el) {
+          return el.tagName === 'LI' && el.getAttribute('role') !== 'button';
+        });
+        var tIdx = siblings.indexOf(activeTab);
+        if (tIdx >= 0) return tIdx;
+      }
+      return activeSheetIndex || 0;
+    }
+
     function onCellInputChanged(val) {
       if (!xs) return;
       var trimmed = val.trim();
       if (trimmed.startsWith('=')) {
-        xs.cellText(activeR, activeC, '').reRender();
-        // Set formula
-        var data = xs.getData();
-        if (data[activeSheetIndex] && data[activeSheetIndex].rows[activeR]) {
-          var cells = data[activeSheetIndex].rows[activeR].cells || {};
-          if (!cells[activeC]) cells[activeC] = {};
-          cells[activeC].formula = trimmed.substring(1);
-          cells[activeC].text = val;
-          xs.loadData(data);
-        }
+        // Avoid calling xs.loadData() on every keystroke while typing formulas; commit on Enter/blur
+        xs.cellText(activeR, activeC, val).reRender();
       } else {
         xs.cellText(activeR, activeC, val).reRender();
       }
     }
 
+    function commitFormulaIfNeeded() {
+      if (!xs) return;
+      var input = document.getElementById('cell_input');
+      if (!input) return;
+      var trimmed = input.value.trim();
+      if (trimmed.startsWith('=')) {
+        var sIdx = getActiveSheetIndex();
+        var data = xs.getData();
+        if (data[sIdx]) {
+          data[sIdx].rows = data[sIdx].rows || {};
+          data[sIdx].rows[activeR] = data[sIdx].rows[activeR] || { cells: {} };
+          data[sIdx].rows[activeR].cells = data[sIdx].rows[activeR].cells || {};
+          data[sIdx].rows[activeR].cells[activeC] = {
+            formula: trimmed.substring(1),
+            text: trimmed
+          };
+          xs.loadData(data);
+        }
+      }
+    }
+
     function insertRowBelow() {
       if (!xs) return;
+      var sIdx = getActiveSheetIndex();
       var data = xs.getData();
-      var sheet = data[activeSheetIndex];
+      var sheet = data[sIdx];
       if (!sheet || !sheet.rows) return;
       
       var newRows = {};
@@ -365,8 +396,9 @@
 
     function insertColRight() {
       if (!xs) return;
+      var sIdx = getActiveSheetIndex();
       var data = xs.getData();
-      var sheet = data[activeSheetIndex];
+      var sheet = data[sIdx];
       if (!sheet || !sheet.rows) return;
       
       Object.keys(sheet.rows).forEach(function(r) {
@@ -392,8 +424,9 @@
 
     function deleteCurrentRow() {
       if (!xs) return;
+      var sIdx = getActiveSheetIndex();
       var data = xs.getData();
-      var sheet = data[activeSheetIndex];
+      var sheet = data[sIdx];
       if (!sheet || !sheet.rows) return;
 
       var newRows = {};
@@ -473,10 +506,12 @@
             if (ci > maxC) maxC = ci;
             var cell = cells[c];
             if (!cell) return;
-            var val = cell.text || '';
+            var val = cell.text != null ? String(cell.text) : '';
+            var trimmed = val.trim();
+            var isLeadingZeroCode = trimmed.length > 1 && trimmed.charAt(0) === '0' && trimmed.charAt(1) !== '.';
             var cellObj = { t: 's', v: val };
-            if (!isNaN(val) && val.trim() !== '') {
-              cellObj = { t: 'n', v: Number(val) };
+            if (!isLeadingZeroCode && trimmed !== '' && !isNaN(trimmed)) {
+              cellObj = { t: 'n', v: Number(trimmed) };
             }
             if (cell.formula) {
               cellObj.f = cell.formula;
@@ -602,6 +637,16 @@
     }
 
     window.addEventListener('DOMContentLoaded', function() {
+      var input = document.getElementById('cell_input');
+      if (input) {
+        input.addEventListener('blur', commitFormulaIfNeeded);
+        input.addEventListener('keydown', function(e) {
+          if (e.key === 'Enter') {
+            commitFormulaIfNeeded();
+            input.blur();
+          }
+        });
+      }
       initGrid(150, 30);
       setTimeout(function() {
         notifyFlutter('ready', {});

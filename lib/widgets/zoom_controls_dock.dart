@@ -101,50 +101,59 @@ class _ZoomControlsDockState extends State<ZoomControlsDock> {
             mainAxisSize: MainAxisSize.min,
             children: [
               // Zoom Out Button (−)
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: canZoomOut
-                      ? () {
-                          _wakeUp();
-                          widget.onZoomOut();
-                        }
-                      : null,
-                  child: Padding(
-                    padding: const EdgeInsets.all(7.0),
-                    child: Icon(
-                      Icons.remove_rounded,
-                      size: 20,
-                      color: canZoomOut ? SGTheme.text : SGTheme.textMuted.withOpacity(0.35),
+              Semantics(
+                label: 'Zoom out',
+                button: true,
+                enabled: canZoomOut,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: canZoomOut
+                        ? () {
+                            _wakeUp();
+                            widget.onZoomOut();
+                          }
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.all(7.0),
+                      child: Icon(
+                        Icons.remove_rounded,
+                        size: 20,
+                        color: canZoomOut ? SGTheme.text : SGTheme.textMuted.withOpacity(0.35),
+                      ),
                     ),
                   ),
                 ),
               ),
 
               // Zoom Percentage / Reset Chip
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () {
-                    _wakeUp();
-                    widget.onResetZoom();
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: SGTheme.bgDark.withOpacity(0.85),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: SGTheme.border),
-                    ),
-                    child: Text(
-                      "$zoomPercent%",
-                      style: const TextStyle(
-                        color: SGTheme.accent,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.2,
+              Semantics(
+                label: 'Reset zoom to 100 percent. Current zoom $zoomPercent percent',
+                button: true,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      _wakeUp();
+                      widget.onResetZoom();
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: SGTheme.bgDark.withOpacity(0.85),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: SGTheme.border),
+                      ),
+                      child: Text(
+                        "$zoomPercent%",
+                        style: const TextStyle(
+                          color: SGTheme.accent,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.2,
+                        ),
                       ),
                     ),
                   ),
@@ -152,22 +161,27 @@ class _ZoomControlsDockState extends State<ZoomControlsDock> {
               ),
 
               // Zoom In Button (+)
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: canZoomIn
-                      ? () {
-                          _wakeUp();
-                          widget.onZoomIn();
-                        }
-                      : null,
-                  child: Padding(
-                    padding: const EdgeInsets.all(7.0),
-                    child: Icon(
-                      Icons.add_rounded,
-                      size: 20,
-                      color: canZoomIn ? SGTheme.text : SGTheme.textMuted.withOpacity(0.35),
+              Semantics(
+                label: 'Zoom in',
+                button: true,
+                enabled: canZoomIn,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: canZoomIn
+                        ? () {
+                            _wakeUp();
+                            widget.onZoomIn();
+                          }
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.all(7.0),
+                      child: Icon(
+                        Icons.add_rounded,
+                        size: 20,
+                        color: canZoomIn ? SGTheme.text : SGTheme.textMuted.withOpacity(0.35),
+                      ),
                     ),
                   ),
                 ),
